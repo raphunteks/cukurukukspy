@@ -15,6 +15,8 @@ local realconfigs = {
     dynamicclientinvoke = true,
     statewatcher = false,
     groupremotes = true,
+    websync = true,
+    weburl = "",
     supersecretdevtoggle = false
 }
 
@@ -226,19 +228,26 @@ end
 
 local Highlight = (type(_SIMPLESPY_EMBEDDED_HIGHLIGHT) == "function" and _SIMPLESPY_EMBEDDED_HIGHLIGHT()) or (isfile and loadfile and isfile("Highlight.lua") and loadfile("Highlight.lua")()) or loadstring(game:HttpGet("https://raw.githubusercontent.com/78n/SimpleSpy/main/Highlight.lua"))()
 
-local SimpleSpy3 = Create("ScreenGui",{ResetOnSpawn = false})
+local SimpleSpy3 = Create("ScreenGui",{ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling})
 local Storage = Create("Folder",{})
-local Background = Create("Frame",{Parent = SimpleSpy3,BackgroundColor3 = Color3.new(1, 1, 1),BackgroundTransparency = 1,Position = UDim2.new(0, 500, 0, 200),Size = UDim2.new(0, 450, 0, 268)})
-local LeftPanel = Create("Frame",{Parent = Background,BackgroundColor3 = Color3.fromRGB(53, 52, 55),BorderSizePixel = 0,Position = UDim2.new(0, 0, 0, 19),Size = UDim2.new(0, 131, 0, 249)})
+local Background = Create("Frame",{Parent = SimpleSpy3,BackgroundColor3 = Color3.new(1, 1, 1),BackgroundTransparency = 1,ClipsDescendants = true,Position = UDim2.new(0.5, -225, 0.5, -140),Size = UDim2.new(0, 450, 0, 280)})
+local LeftPanel = Create("Frame",{Parent = Background,BackgroundColor3 = Color3.fromRGB(53, 52, 55),BorderSizePixel = 0,ClipsDescendants = true,Position = UDim2.new(0, 0, 0, 19),Size = UDim2.new(0, 131, 0, 261)})
 local SearchBox = Create("TextBox",{Parent = LeftPanel,BackgroundColor3 = Color3.fromRGB(32, 31, 34),BorderColor3 = Color3.fromRGB(70, 69, 74),BorderSizePixel = 1,Position = UDim2.new(0, 4, 0, 4),Size = UDim2.new(1, -26, 0, 18),ClearTextOnFocus = false,Font = Enum.Font.SourceSans,PlaceholderText = "Search...",PlaceholderColor3 = Color3.fromRGB(150, 150, 155),Text = "",TextColor3 = Color3.new(1, 1, 1),TextSize = 13,TextXAlignment = Enum.TextXAlignment.Left})
 local SearchResetBtn = Create("TextButton",{Parent = LeftPanel,BackgroundColor3 = Color3.fromRGB(45, 44, 48),BorderColor3 = Color3.fromRGB(70, 69, 74),BorderSizePixel = 1,Position = UDim2.new(1, -20, 0, 4),Size = UDim2.new(0, 16, 0, 18),Font = Enum.Font.SourceSansBold,Text = "X",TextColor3 = Color3.fromRGB(230, 100, 100),TextSize = 12})
 local TypeFilterBtn = Create("TextButton",{Parent = LeftPanel,BackgroundColor3 = Color3.fromRGB(40, 39, 43),BorderColor3 = Color3.fromRGB(70, 69, 74),BorderSizePixel = 1,Position = UDim2.new(0, 4, 0, 24),Size = UDim2.new(0.54, -5, 0, 16),Font = Enum.Font.SourceSansBold,Text = "F: ALL",TextColor3 = Color3.fromRGB(200, 220, 255),TextSize = 11})
 local GroupToggleBtn = Create("TextButton",{Parent = LeftPanel,BackgroundColor3 = Color3.fromRGB(40, 39, 43),BorderColor3 = Color3.fromRGB(70, 69, 74),BorderSizePixel = 1,Position = UDim2.new(0.54, 1, 0, 24),Size = UDim2.new(0.46, -5, 0, 16),Font = Enum.Font.SourceSansBold,Text = "GRP:ON",TextColor3 = Color3.fromRGB(120, 235, 160),TextSize = 11})
-local LogList = Create("ScrollingFrame",{Parent = LeftPanel,Active = true,BackgroundColor3 = Color3.new(1, 1, 1),BackgroundTransparency = 1,BorderSizePixel = 0,Position = UDim2.new(0, 0, 0, 44),Size = UDim2.new(1, 0, 1, -48),CanvasSize = UDim2.new(0, 0, 0, 0),ScrollBarThickness = 4})
+local LogList = Create("ScrollingFrame",{Parent = LeftPanel,Active = true,BackgroundColor3 = Color3.new(1, 1, 1),BackgroundTransparency = 1,BorderSizePixel = 0,ClipsDescendants = true,Position = UDim2.new(0, 0, 0, 44),Size = UDim2.new(1, 0, 1, -48),CanvasSize = UDim2.new(0, 0, 0, 0),ScrollBarThickness = 5,ScrollingDirection = Enum.ScrollingDirection.Y})
 local UIListLayout = Create("UIListLayout",{Parent = LogList,HorizontalAlignment = Enum.HorizontalAlignment.Center,SortOrder = Enum.SortOrder.LayoutOrder})
-local RightPanel = Create("Frame",{Parent = Background,BackgroundColor3 = Color3.fromRGB(37, 36, 38),BorderSizePixel = 0,Position = UDim2.new(0, 131, 0, 19),Size = UDim2.new(0, 319, 0, 249)})
-local CodeBox = Create("Frame",{Parent = RightPanel,BackgroundColor3 = Color3.new(0.0823529, 0.0745098, 0.0784314),BorderSizePixel = 0,Size = UDim2.new(0, 319, 0, 119)})
-local ScrollingFrame = Create("ScrollingFrame",{Parent = RightPanel,Active = true,BackgroundColor3 = Color3.new(1, 1, 1),BackgroundTransparency = 1,Position = UDim2.new(0, 0, 0.5, 0),Size = UDim2.new(1, 0, 0.5, -9),CanvasSize = UDim2.new(0, 0, 0, 0),ScrollBarThickness = 4})
+local RightPanel = Create("Frame",{Parent = Background,BackgroundColor3 = Color3.fromRGB(37, 36, 38),BorderSizePixel = 0,ClipsDescendants = true,Position = UDim2.new(0, 131, 0, 19),Size = UDim2.new(0, 319, 0, 261)})
+local CodeBox = Create("Frame",{Parent = RightPanel,BackgroundColor3 = Color3.new(0.0823529, 0.0745098, 0.0784314),BorderSizePixel = 0,ClipsDescendants = true,Size = UDim2.new(0, 319, 0, 125)})
+local ScrollingFrame = Create("ScrollingFrame",{Parent = RightPanel,Active = true,BackgroundColor3 = Color3.new(1, 1, 1),BackgroundTransparency = 1,ClipsDescendants = true,Position = UDim2.new(0, 0, 0.5, 0),Size = UDim2.new(1, 0, 0.5, -9),CanvasSize = UDim2.new(0, 0, 0, 0),ScrollBarThickness = 5,ScrollingDirection = Enum.ScrollingDirection.Y})
+
+-- Draggable circular floating minimize/restore button on the right side (Mouse + Touch)
+local FloatToggleBtn = Create("TextButton",{Parent = SimpleSpy3,Name = "FloatToggleBtn",BackgroundColor3 = Color3.fromRGB(20, 23, 30),BorderSizePixel = 0,Position = UDim2.new(1, -60, 0.45, 0),Size = UDim2.fromOffset(48, 48),ZIndex = 20,AutoButtonColor = false,Font = Enum.Font.GothamBold,Text = "SS",TextColor3 = Color3.fromRGB(94, 234, 212),TextSize = 15})
+Create("UICorner",{Parent = FloatToggleBtn,CornerRadius = UDim.new(1, 0)})
+Create("UIStroke",{Parent = FloatToggleBtn,Color = Color3.fromRGB(45, 212, 191),Thickness = 2,Transparency = 0.15})
+local FloatDot = Create("Frame",{Parent = FloatToggleBtn,BackgroundColor3 = Color3.fromRGB(52, 211, 153),BorderSizePixel = 0,Position = UDim2.new(1, -13, 0, 5),Size = UDim2.fromOffset(8, 8),ZIndex = 21})
+Create("UICorner",{Parent = FloatDot,CornerRadius = UDim.new(1, 0)})
 local UIGridLayout = Create("UIGridLayout",{Parent = ScrollingFrame,HorizontalAlignment = Enum.HorizontalAlignment.Center,SortOrder = Enum.SortOrder.LayoutOrder,CellPadding = UDim2.new(0, 0, 0, 0),CellSize = UDim2.new(0, 94, 0, 27)})
 local TopBar = Create("Frame",{Parent = Background,BackgroundColor3 = Color3.fromRGB(37, 35, 38),BorderSizePixel = 0,Size = UDim2.new(0, 450, 0, 19)})
 local Simple = Create("TextButton",{Parent = TopBar,BackgroundColor3 = Color3.new(1, 1, 1),AutoButtonColor = false,BackgroundTransparency = 1,Position = UDim2.new(0, 5, 0, 0),Size = UDim2.new(0, 57, 0, 18),Font = Enum.Font.SourceSansBold,Text =  "SimpleSpy",TextColor3 = Color3.new(1, 1, 1),TextSize = 14,TextXAlignment = Enum.TextXAlignment.Left})
@@ -785,12 +794,17 @@ function maximizeSize(speed)
     if not speed then
         speed = 0.05
     end
-    TweenService:Create(LeftPanel, TweenInfo.new(speed), { Size = UDim2.fromOffset(LeftPanel.AbsoluteSize.X, Background.AbsoluteSize.Y - TopBar.AbsoluteSize.Y) }):Play()
-    TweenService:Create(RightPanel, TweenInfo.new(speed), { Size = UDim2.fromOffset(Background.AbsoluteSize.X - LeftPanel.AbsoluteSize.X, Background.AbsoluteSize.Y - TopBar.AbsoluteSize.Y) }):Play()
+    local bodyH = math.max(80, Background.AbsoluteSize.Y - TopBar.AbsoluteSize.Y)
+    local rightW = math.max(120, Background.AbsoluteSize.X - LeftPanel.AbsoluteSize.X)
+    local listH = math.max(40, bodyH - 48)
+    local btnH = math.min(110, math.floor(bodyH * 0.45))
+    local codeH = math.max(48, bodyH - btnH - 6)
+    TweenService:Create(LeftPanel, TweenInfo.new(speed), { Size = UDim2.fromOffset(LeftPanel.AbsoluteSize.X, bodyH) }):Play()
+    TweenService:Create(RightPanel, TweenInfo.new(speed), { Size = UDim2.fromOffset(rightW, bodyH) }):Play()
     TweenService:Create(TopBar, TweenInfo.new(speed), { Size = UDim2.fromOffset(Background.AbsoluteSize.X, TopBar.AbsoluteSize.Y) }):Play()
-    TweenService:Create(ScrollingFrame, TweenInfo.new(speed), { Size = UDim2.fromOffset(Background.AbsoluteSize.X - LeftPanel.AbsoluteSize.X, 110), Position = UDim2.fromOffset(0, Background.AbsoluteSize.Y - 119 - TopBar.AbsoluteSize.Y) }):Play()
-    TweenService:Create(CodeBox, TweenInfo.new(speed), { Size = UDim2.fromOffset(Background.AbsoluteSize.X - LeftPanel.AbsoluteSize.X, Background.AbsoluteSize.Y - 119 - TopBar.AbsoluteSize.Y) }):Play()
-    TweenService:Create(LogList, TweenInfo.new(speed), { Size = UDim2.fromOffset(LogList.AbsoluteSize.X, Background.AbsoluteSize.Y - TopBar.AbsoluteSize.Y - 18) }):Play()
+    TweenService:Create(ScrollingFrame, TweenInfo.new(speed), { Size = UDim2.fromOffset(rightW, btnH), Position = UDim2.fromOffset(0, codeH + 4) }):Play()
+    TweenService:Create(CodeBox, TweenInfo.new(speed), { Size = UDim2.fromOffset(rightW, codeH) }):Play()
+    TweenService:Create(LogList, TweenInfo.new(speed), { Size = UDim2.fromOffset(LeftPanel.AbsoluteSize.X, listH) }):Play()
 end
 
 --- Adjusts the ui elements to close the side
@@ -798,30 +812,28 @@ function minimizeSize(speed)
     if not speed then
         speed = 0.05
     end
-    TweenService:Create(LeftPanel, TweenInfo.new(speed), { Size = UDim2.fromOffset(LeftPanel.AbsoluteSize.X, Background.AbsoluteSize.Y - TopBar.AbsoluteSize.Y) }):Play()
-    TweenService:Create(RightPanel, TweenInfo.new(speed), { Size = UDim2.fromOffset(0, Background.AbsoluteSize.Y - TopBar.AbsoluteSize.Y) }):Play()
+    local bodyH = math.max(80, Background.AbsoluteSize.Y - TopBar.AbsoluteSize.Y)
+    local listH = math.max(40, bodyH - 48)
+    TweenService:Create(LeftPanel, TweenInfo.new(speed), { Size = UDim2.fromOffset(LeftPanel.AbsoluteSize.X, bodyH) }):Play()
+    TweenService:Create(RightPanel, TweenInfo.new(speed), { Size = UDim2.fromOffset(0, bodyH) }):Play()
     TweenService:Create(TopBar, TweenInfo.new(speed), { Size = UDim2.fromOffset(LeftPanel.AbsoluteSize.X, TopBar.AbsoluteSize.Y) }):Play()
-    TweenService:Create(ScrollingFrame, TweenInfo.new(speed), { Size = UDim2.fromOffset(0, 119), Position = UDim2.fromOffset(0, Background.AbsoluteSize.Y - 119 - TopBar.AbsoluteSize.Y) }):Play()
-    TweenService:Create(CodeBox, TweenInfo.new(speed), { Size = UDim2.fromOffset(0, Background.AbsoluteSize.Y - 119 - TopBar.AbsoluteSize.Y) }):Play()
-    TweenService:Create(LogList, TweenInfo.new(speed), { Size = UDim2.fromOffset(LogList.AbsoluteSize.X, Background.AbsoluteSize.Y - TopBar.AbsoluteSize.Y - 18) }):Play()
+    TweenService:Create(ScrollingFrame, TweenInfo.new(speed), { Size = UDim2.fromOffset(0, 110), Position = UDim2.fromOffset(0, math.max(48, bodyH - 114)) }):Play()
+    TweenService:Create(CodeBox, TweenInfo.new(speed), { Size = UDim2.fromOffset(0, math.max(48, bodyH - 114)) }):Play()
+    TweenService:Create(LogList, TweenInfo.new(speed), { Size = UDim2.fromOffset(LeftPanel.AbsoluteSize.X, listH) }):Play()
 end
 
---- Ensures size is within screensize limitations
+--- Ensures size is within screensize limitations (mobile-first safe)
 function validateSize()
-    local x, y = Background.AbsoluteSize.X, Background.AbsoluteSize.Y
-    local screenSize = workspace.CurrentCamera.ViewportSize
+    local screenSize = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(800, 600)
+    local maxW = math.max(300, math.floor(screenSize.X * 0.94))
+    local maxH = math.max(200, math.floor(screenSize.Y * 0.80))
+    local x = math.clamp(Background.AbsoluteSize.X, 300, maxW)
+    local y = math.clamp(Background.AbsoluteSize.Y, 200, maxH)
     if x + Background.AbsolutePosition.X > screenSize.X then
-        if screenSize.X - Background.AbsolutePosition.X >= 450 then
-            x = screenSize.X - Background.AbsolutePosition.X
-        else
-            x = 450
-        end
-    elseif y + Background.AbsolutePosition.Y > screenSize.Y then
-        if screenSize.X - Background.AbsolutePosition.Y >= 268 then
-            y = screenSize.Y - Background.AbsolutePosition.Y
-        else
-            y = 268
-        end
+        Background.Position = UDim2.fromOffset(math.max(8, screenSize.X - x - 8), Background.AbsolutePosition.Y)
+    end
+    if y + Background.AbsolutePosition.Y > screenSize.Y then
+        Background.Position = UDim2.fromOffset(Background.AbsolutePosition.X, math.max(8, screenSize.Y - y - 8))
     end
     Background.Size = UDim2.fromOffset(x, y)
 end
@@ -1303,14 +1315,19 @@ function genScript(remote, args, logMeta)
         end
     end
 
-    local hasArgs = (args and ((args.n and args.n > 0) or #args > 0)) or false
+    local cleanArgs = {}
+    local argCount = (args and (args.n or #args)) or 0
+    for idx = 1, argCount do
+        cleanArgs[idx] = args[idx]
+    end
+    local hasArgs = argCount > 0
     if hasArgs then
         xpcall(function()
-            gen = v2v({args = args}) .. "\n"
+            gen = v2v({args = cleanArgs}) .. "\n"
         end,function(err)
             gen ..= "-- An error has occured:\n--"..err.."\n-- TableToString failure! Reverting to legacy functionality (results may vary)\nlocal args = {"
             xpcall(function()
-                for i, v in next, args do
+                for i, v in next, cleanArgs do
                     if type(i) ~= "Instance" and type(i) ~= "userdata" then
                         gen = gen .. "\n    [object] = "
                     elseif type(i) == "string" then
@@ -2834,28 +2851,39 @@ newButton(
     end
 )
 
--- Executes the contents of the codebox through loadstring
+-- Executes the contents of the codebox through loadstring (supports edited code, all Remote/Bindable classes, & spoof templates)
 newButton("Run Code",
-    function() return "Click to execute code" end,
+    function() return "Click to execute the current CodeBox Luau script via loadstring" end,
     function()
-        local Remote = selected and selected.Remote
-        if Remote then
-            TextLabel.Text = "Executing..."
-            xpcall(function()
-                local returnvalue
-                if Remote:IsA("RemoteEvent") then
-                    returnvalue = Remote:FireServer(unpack(selected.args))
-                else
-                    returnvalue = Remote:InvokeServer(unpack(selected.args))
-                end
-
-                TextLabel.Text = ("Executed successfully!\n%s"):format(v2s(returnvalue))
-            end,function(err)
-                TextLabel.Text = ("Execution error!\n%s"):format(err)
-            end)
+        local sourceCode = codebox and codebox:getString() or ""
+        if type(sourceCode) ~= "string" or #sourceCode:gsub("%s+", "") == 0 then
+            TextLabel.Text = "CodeBox is empty!"
             return
         end
-        TextLabel.Text = "Source not found"
+        TextLabel.Text = "Executing..."
+        local fn, compileErr = loadstring(sourceCode)
+        if not fn then
+            TextLabel.Text = ("Compile error!\n%s"):format(tostring(compileErr))
+            warn("[SimpleSpy Run Code] Compile error:", compileErr)
+            return
+        end
+        spawn(function()
+            local results = table.pack(xpcall(fn, function(err)
+                return tostring(err)
+            end))
+            local ok = results[1]
+            if ok then
+                if results.n > 1 then
+                    local okStr, valStr = pcall(v2s, results[2])
+                    TextLabel.Text = ("Executed successfully!\n%s"):format(okStr and valStr or tostring(results[2]))
+                else
+                    TextLabel.Text = "Executed successfully!"
+                end
+            else
+                TextLabel.Text = ("Execution error!\n%s"):format(tostring(results[2]))
+                warn("[SimpleSpy Run Code] Runtime error:", results[2])
+            end
+        end)
     end
 )
 
@@ -3066,10 +3094,77 @@ newButton(
     end
 )
 
---- Attempts to decompile the source script
+--- Web Dashboard realtime sync helper (non-blocking background POST)
+local cachedMapName = nil
+local function getMapName()
+    if cachedMapName then return cachedMapName end
+    local ok, info = pcall(function()
+        return SafeGetService("MarketplaceService"):GetProductInfo(game.PlaceId)
+    end)
+    if ok and type(info) == "table" and type(info.Name) == "string" and #info.Name > 0 then
+        cachedMapName = info.Name
+    else
+        cachedMapName = "Place_" .. tostring(game.PlaceId)
+    end
+    return cachedMapName
+end
+
+local function getWebBaseUrl()
+    local gUrl = getgenv and getgenv().SimpleSpyWebUrl
+    local url = (type(gUrl) == "string" and #gUrl > 0) and gUrl or (type(configs.weburl) == "string" and configs.weburl or "")
+    return (url:gsub("/+$", ""))
+end
+
+local function sendToWebDashboard(payload)
+    local baseUrl = getWebBaseUrl()
+    if #baseUrl == 0 then
+        return false, "Set getgenv().SimpleSpyWebUrl first"
+    end
+    local reqFn = request or http_request or (syn and syn.request) or (http and http.request)
+    if not reqFn then
+        return false, "Executor missing HTTP request()"
+    end
+    payload.mapName = payload.mapName or getMapName()
+    payload.placeId = payload.placeId or game.PlaceId
+    payload.timestamp = payload.timestamp or os.time()
+    spawn(function()
+        local headers = { ["Content-Type"] = "application/json" }
+        local secret = getgenv and getgenv().SimpleSpyWebSecret
+        if type(secret) == "string" and #secret > 0 then
+            headers["x-api-key"] = secret
+        end
+        local okBody, body = pcall(jsone, payload)
+        if not okBody then return end
+        local okReq, res = pcall(reqFn, {
+            Url = baseUrl .. "/api/ingest",
+            Method = "POST",
+            Headers = headers,
+            Body = body,
+        })
+        if okReq and res and (res.StatusCode == 200 or res.StatusCode == 201) then
+            TextLabel.Text = "Synced to Web Dashboard!"
+        else
+            TextLabel.Text = "Web Sync failed (check URL/server)"
+        end
+    end)
+    return true, "Queued"
+end
+
+function SimpleSpy:SetWebUrl(url)
+    if type(url) == "string" then
+        configs.weburl = url:gsub("/+$", "")
+        if getgenv then getgenv().SimpleSpyWebUrl = configs.weburl end
+    end
+end
+
+function SimpleSpy:SendToWeb(payload)
+    return sendToWebDashboard(payload)
+end
+
+--- Attempts to decompile the source script (and auto-syncs to Web Dashboard if enabled)
 newButton("Decompile",
     function()
-        return "Decompile source script"
+        return "Decompile source script (auto-syncs to Web Dashboard if Web Sync is enabled)"
     end,function()
         if decompile then
             if selected and selected.Source then
@@ -3079,22 +3174,65 @@ newButton("Decompile",
 
                     xpcall(function()
                         local decompiledsource = decompile(Source):gsub("-- Decompiled with the Synapse X Luau decompiler.","")
-                        local Sourcev2s = v2s(Source)
-                        if (decompiledsource):find("script") and Sourcev2s then
-                            DecompiledScripts[Source] = ("local script = %s\n%s"):format(Sourcev2s,decompiledsource)
+                        local Sourcev2s = safeInstancePath(Source)
+                        if decompiledsource:find("script") and Sourcev2s then
+                            DecompiledScripts[Source] = ("local script = %s\n%s"):format(Sourcev2s, decompiledsource)
+                        else
+                            DecompiledScripts[Source] = decompiledsource
                         end
                     end,function(err)
                         return codebox:setRaw(("--[[\nAn error has occured\n%s\n]]"):format(err))
                     end)
                 end
-                codebox:setRaw(DecompiledScripts[Source] or "--No Source Found")
+                local resultSrc = DecompiledScripts[Source] or "--No Source Found"
+                codebox:setRaw(resultSrc)
                 TextLabel.Text = "Done!"
+                if configs.websync and #getWebBaseUrl() > 0 and DecompiledScripts[Source] then
+                    sendToWebDashboard({
+                        entryType = "decompile",
+                        title = Source.Name,
+                        path = safeInstancePath(Source),
+                        caller = selected.Remote and safeInstancePath(selected.Remote) or "",
+                        method = selected.Method or "Decompile",
+                        direction = selected.Direction or "OUT",
+                        code = resultSrc,
+                    })
+                end
             else
                 TextLabel.Text = "Source not found!"
             end
         else
             TextLabel.Text = "Missing function (decompile)"
         end
+    end
+)
+
+newButton("Send Web",
+    function() return "Send current CodeBox & selected remote/script to Web Dashboard" end,
+    function()
+        local codeStr = codebox and codebox:getString() or ""
+        if #codeStr == 0 then
+            TextLabel.Text = "CodeBox is empty!"
+            return
+        end
+        local ok, msg = sendToWebDashboard({
+            entryType = (selected and selected.LogType == "state") and "state" or "remote",
+            title = selected and selected.Name or "CodeBox Snippet",
+            path = (selected and selected.Remote) and safeInstancePath(selected.Remote) or "",
+            caller = (selected and selected.Source) and safeInstancePath(selected.Source) or "",
+            method = selected and selected.Method or "Snippet",
+            direction = selected and selected.Direction or "OUT",
+            code = codeStr,
+        })
+        TextLabel.Text = ok and "Sending to Web Dashboard..." or msg
+    end
+)
+
+newButton("Web Sync",
+    function() return string.format("[%s] Auto-send Decompile output to Web Dashboard (%s)", configs.websync and "ENABLED" or "DISABLED", #getWebBaseUrl() > 0 and getWebBaseUrl() or "URL unset") end,
+    function()
+        configs.websync = not configs.websync
+        TextLabel.Text = string.format("[%s] Web Sync", configs.websync and "ENABLED" or "DISABLED")
     end
 )
 
@@ -3518,10 +3656,64 @@ end, function()
     TextLabel.Text = "Exported " .. tostring(#exportEntries) .. " logs to " .. base .. ".json/.lua"
 end)
 
+-- Draggable circular floating minimize/restore button (Mouse + Touch friendly)
+do
+    local draggingFloat = false
+    local dragMoved = false
+    local dragStartPos = nil
+    local floatStartPos = nil
+
+    FloatToggleBtn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            draggingFloat = true
+            dragMoved = false
+            dragStartPos = input.Position
+            floatStartPos = FloatToggleBtn.Position
+        end
+    end)
+
+    connections["FLOAT_DRAG_CHANGE"] = UserInputService.InputChanged:Connect(function(input)
+        if not draggingFloat then return end
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            local delta = input.Position - dragStartPos
+            if delta.Magnitude > 8 then
+                dragMoved = true
+            end
+            if dragMoved then
+                local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(800, 600)
+                local nx = math.clamp(floatStartPos.X.Offset + delta.X + (floatStartPos.X.Scale * vp.X), 6, vp.X - 54)
+                local ny = math.clamp(floatStartPos.Y.Offset + delta.Y + (floatStartPos.Y.Scale * vp.Y), 36, vp.Y - 54)
+                FloatToggleBtn.Position = UDim2.fromOffset(nx, ny)
+            end
+        end
+    end)
+
+    connections["FLOAT_DRAG_END"] = UserInputService.InputEnded:Connect(function(input)
+        if draggingFloat and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+            draggingFloat = false
+            if not dragMoved then
+                Background.Visible = not Background.Visible
+                FloatDot.BackgroundColor3 = Background.Visible and Color3.fromRGB(52, 211, 153) or Color3.fromRGB(251, 191, 36)
+            end
+        end
+    end)
+
+    -- Mobile-first responsive initial placement & size
+    local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize
+    if vp and vp.X > 0 and vp.Y > 0 then
+        local initW = math.clamp(math.floor(vp.X * 0.88), 320, 480)
+        local initH = math.clamp(math.floor(vp.Y * 0.68), 220, 310)
+        Background.Size = UDim2.fromOffset(initW, initH)
+        Background.Position = UDim2.fromOffset(math.floor((vp.X - initW) * 0.5), math.floor((vp.Y - initH) * 0.5))
+        maximizeSize(0.01)
+    end
+end
+
 -- RightShift hotkey to toggle SimpleSpy UI visibility
 connections["SIMPLESPY_HOTKEY"] = UserInputService.InputBegan:Connect(function(input, gameProcessed)
     if not gameProcessed and input.KeyCode == Enum.KeyCode.RightShift then
-        SimpleSpy3.Enabled = not SimpleSpy3.Enabled
+        Background.Visible = not Background.Visible
+        FloatDot.BackgroundColor3 = Background.Visible and Color3.fromRGB(52, 211, 153) or Color3.fromRGB(251, 191, 36)
     end
 end)
 
