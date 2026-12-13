@@ -2,6 +2,8 @@ if getgenv().SimpleSpyExecuted and type(getgenv().SimpleSpyShutdown) == "functio
     getgenv().SimpleSpyShutdown()
 end
 
+local Ext = {}
+
 local realconfigs = {
     logcheckcaller = false,
     autoblock = false,
@@ -232,10 +234,10 @@ local SimpleSpy3 = Create("ScreenGui",{ResetOnSpawn = false, ZIndexBehavior = En
 local Storage = Create("Folder",{})
 local Background = Create("Frame",{Parent = SimpleSpy3,BackgroundColor3 = Color3.new(1, 1, 1),BackgroundTransparency = 1,ClipsDescendants = true,Position = UDim2.new(0.5, -225, 0.5, -140),Size = UDim2.new(0, 450, 0, 280)})
 local LeftPanel = Create("Frame",{Parent = Background,BackgroundColor3 = Color3.fromRGB(53, 52, 55),BorderSizePixel = 0,ClipsDescendants = true,Position = UDim2.new(0, 0, 0, 19),Size = UDim2.new(0, 131, 0, 261)})
-local SearchBox = Create("TextBox",{Parent = LeftPanel,BackgroundColor3 = Color3.fromRGB(32, 31, 34),BorderColor3 = Color3.fromRGB(70, 69, 74),BorderSizePixel = 1,Position = UDim2.new(0, 4, 0, 4),Size = UDim2.new(1, -26, 0, 18),ClearTextOnFocus = false,Font = Enum.Font.SourceSans,PlaceholderText = "Search...",PlaceholderColor3 = Color3.fromRGB(150, 150, 155),Text = "",TextColor3 = Color3.new(1, 1, 1),TextSize = 13,TextXAlignment = Enum.TextXAlignment.Left})
-local SearchResetBtn = Create("TextButton",{Parent = LeftPanel,BackgroundColor3 = Color3.fromRGB(45, 44, 48),BorderColor3 = Color3.fromRGB(70, 69, 74),BorderSizePixel = 1,Position = UDim2.new(1, -20, 0, 4),Size = UDim2.new(0, 16, 0, 18),Font = Enum.Font.SourceSansBold,Text = "X",TextColor3 = Color3.fromRGB(230, 100, 100),TextSize = 12})
-local TypeFilterBtn = Create("TextButton",{Parent = LeftPanel,BackgroundColor3 = Color3.fromRGB(40, 39, 43),BorderColor3 = Color3.fromRGB(70, 69, 74),BorderSizePixel = 1,Position = UDim2.new(0, 4, 0, 24),Size = UDim2.new(0.54, -5, 0, 16),Font = Enum.Font.SourceSansBold,Text = "F: ALL",TextColor3 = Color3.fromRGB(200, 220, 255),TextSize = 11})
-local GroupToggleBtn = Create("TextButton",{Parent = LeftPanel,BackgroundColor3 = Color3.fromRGB(40, 39, 43),BorderColor3 = Color3.fromRGB(70, 69, 74),BorderSizePixel = 1,Position = UDim2.new(0.54, 1, 0, 24),Size = UDim2.new(0.46, -5, 0, 16),Font = Enum.Font.SourceSansBold,Text = "GRP:ON",TextColor3 = Color3.fromRGB(120, 235, 160),TextSize = 11})
+Ext.SearchBox = Create("TextBox",{Parent = LeftPanel,BackgroundColor3 = Color3.fromRGB(32, 31, 34),BorderColor3 = Color3.fromRGB(70, 69, 74),BorderSizePixel = 1,Position = UDim2.new(0, 4, 0, 4),Size = UDim2.new(1, -26, 0, 18),ClearTextOnFocus = false,Font = Enum.Font.SourceSans,PlaceholderText = "Search...",PlaceholderColor3 = Color3.fromRGB(150, 150, 155),Text = "",TextColor3 = Color3.new(1, 1, 1),TextSize = 13,TextXAlignment = Enum.TextXAlignment.Left})
+Ext.SearchResetBtn = Create("TextButton",{Parent = LeftPanel,BackgroundColor3 = Color3.fromRGB(45, 44, 48),BorderColor3 = Color3.fromRGB(70, 69, 74),BorderSizePixel = 1,Position = UDim2.new(1, -20, 0, 4),Size = UDim2.new(0, 16, 0, 18),Font = Enum.Font.SourceSansBold,Text = "X",TextColor3 = Color3.fromRGB(230, 100, 100),TextSize = 12})
+Ext.TypeFilterBtn = Create("TextButton",{Parent = LeftPanel,BackgroundColor3 = Color3.fromRGB(40, 39, 43),BorderColor3 = Color3.fromRGB(70, 69, 74),BorderSizePixel = 1,Position = UDim2.new(0, 4, 0, 24),Size = UDim2.new(0.54, -5, 0, 16),Font = Enum.Font.SourceSansBold,Text = "F: ALL",TextColor3 = Color3.fromRGB(200, 220, 255),TextSize = 11})
+Ext.GroupToggleBtn = Create("TextButton",{Parent = LeftPanel,BackgroundColor3 = Color3.fromRGB(40, 39, 43),BorderColor3 = Color3.fromRGB(70, 69, 74),BorderSizePixel = 1,Position = UDim2.new(0.54, 1, 0, 24),Size = UDim2.new(0.46, -5, 0, 16),Font = Enum.Font.SourceSansBold,Text = "GRP:ON",TextColor3 = Color3.fromRGB(120, 235, 160),TextSize = 11})
 local LogList = Create("ScrollingFrame",{Parent = LeftPanel,Active = true,BackgroundColor3 = Color3.new(1, 1, 1),BackgroundTransparency = 1,BorderSizePixel = 0,ClipsDescendants = true,Position = UDim2.new(0, 0, 0, 44),Size = UDim2.new(1, 0, 1, -48),CanvasSize = UDim2.new(0, 0, 0, 0),ScrollBarThickness = 5,ScrollingDirection = Enum.ScrollingDirection.Y})
 local UIListLayout = Create("UIListLayout",{Parent = LogList,HorizontalAlignment = Enum.HorizontalAlignment.Center,SortOrder = Enum.SortOrder.LayoutOrder})
 local RightPanel = Create("Frame",{Parent = Background,BackgroundColor3 = Color3.fromRGB(37, 36, 38),BorderSizePixel = 0,ClipsDescendants = true,Position = UDim2.new(0, 131, 0, 19),Size = UDim2.new(0, 319, 0, 261)})
@@ -243,11 +245,11 @@ local CodeBox = Create("Frame",{Parent = RightPanel,BackgroundColor3 = Color3.ne
 local ScrollingFrame = Create("ScrollingFrame",{Parent = RightPanel,Active = true,BackgroundColor3 = Color3.new(1, 1, 1),BackgroundTransparency = 1,ClipsDescendants = true,Position = UDim2.new(0, 0, 0.5, 0),Size = UDim2.new(1, 0, 0.5, -9),CanvasSize = UDim2.new(0, 0, 0, 0),ScrollBarThickness = 5,ScrollingDirection = Enum.ScrollingDirection.Y})
 
 -- Draggable circular floating minimize/restore button on the right side (Mouse + Touch)
-local FloatToggleBtn = Create("TextButton",{Parent = SimpleSpy3,Name = "FloatToggleBtn",BackgroundColor3 = Color3.fromRGB(20, 23, 30),BorderSizePixel = 0,Position = UDim2.new(1, -60, 0.45, 0),Size = UDim2.fromOffset(48, 48),ZIndex = 20,AutoButtonColor = false,Font = Enum.Font.GothamBold,Text = "SS",TextColor3 = Color3.fromRGB(94, 234, 212),TextSize = 15})
-Create("UICorner",{Parent = FloatToggleBtn,CornerRadius = UDim.new(1, 0)})
-Create("UIStroke",{Parent = FloatToggleBtn,Color = Color3.fromRGB(45, 212, 191),Thickness = 2,Transparency = 0.15})
-local FloatDot = Create("Frame",{Parent = FloatToggleBtn,BackgroundColor3 = Color3.fromRGB(52, 211, 153),BorderSizePixel = 0,Position = UDim2.new(1, -13, 0, 5),Size = UDim2.fromOffset(8, 8),ZIndex = 21})
-Create("UICorner",{Parent = FloatDot,CornerRadius = UDim.new(1, 0)})
+Ext.FloatToggleBtn = Create("TextButton",{Parent = SimpleSpy3,Name = "FloatToggleBtn",BackgroundColor3 = Color3.fromRGB(20, 23, 30),BorderSizePixel = 0,Position = UDim2.new(1, -60, 0.45, 0),Size = UDim2.fromOffset(48, 48),ZIndex = 20,AutoButtonColor = false,Font = Enum.Font.GothamBold,Text = "SS",TextColor3 = Color3.fromRGB(94, 234, 212),TextSize = 15})
+Create("UICorner",{Parent = Ext.FloatToggleBtn,CornerRadius = UDim.new(1, 0)})
+Create("UIStroke",{Parent = Ext.FloatToggleBtn,Color = Color3.fromRGB(45, 212, 191),Thickness = 2,Transparency = 0.15})
+Ext.FloatDot = Create("Frame",{Parent = Ext.FloatToggleBtn,BackgroundColor3 = Color3.fromRGB(52, 211, 153),BorderSizePixel = 0,Position = UDim2.new(1, -13, 0, 5),Size = UDim2.fromOffset(8, 8),ZIndex = 21})
+Create("UICorner",{Parent = Ext.FloatDot,CornerRadius = UDim.new(1, 0)})
 local UIGridLayout = Create("UIGridLayout",{Parent = ScrollingFrame,HorizontalAlignment = Enum.HorizontalAlignment.Center,SortOrder = Enum.SortOrder.LayoutOrder,CellPadding = UDim2.new(0, 0, 0, 0),CellSize = UDim2.new(0, 94, 0, 27)})
 local TopBar = Create("Frame",{Parent = Background,BackgroundColor3 = Color3.fromRGB(37, 35, 38),BorderSizePixel = 0,Size = UDim2.new(0, 450, 0, 19)})
 local Simple = Create("TextButton",{Parent = TopBar,BackgroundColor3 = Color3.new(1, 1, 1),AutoButtonColor = false,BackgroundTransparency = 1,Position = UDim2.new(0, 5, 0, 0),Size = UDim2.new(0, 57, 0, 18),Font = Enum.Font.SourceSansBold,Text =  "SimpleSpy",TextColor3 = Color3.new(1, 1, 1),TextSize = 14,TextXAlignment = Enum.TextXAlignment.Left})
@@ -324,38 +326,38 @@ local originalnamecall
 
 local remoteEvent = Instance.new("RemoteEvent",Storage)
 local remoteFunction = Instance.new("RemoteFunction",Storage)
-local okURE, unreliableRemoteEvent = pcall(Instance.new, "UnreliableRemoteEvent", Storage)
-if not okURE then unreliableRemoteEvent = nil end
-local bindableEvent = Instance.new("BindableEvent",Storage)
-local bindableFunction = Instance.new("BindableFunction",Storage)
+Ext.okURE, Ext.unreliableRemoteEvent = pcall(Instance.new, "UnreliableRemoteEvent", Storage)
+if not Ext.okURE then Ext.unreliableRemoteEvent = nil end
+Ext.bindableEvent = Instance.new("BindableEvent",Storage)
+Ext.bindableFunction = Instance.new("BindableFunction",Storage)
 local NamecallHandler = Instance.new("BindableEvent",Storage)
 local IndexHandler = Instance.new("BindableEvent",Storage)
 local GetDebugIdHandler = Instance.new("BindableFunction",Storage) --Thanks engo for the idea of using BindableFunctions
 
 local originalEvent = remoteEvent.FireServer
 local originalFunction = remoteFunction.InvokeServer
-local originalUnreliableEvent = unreliableRemoteEvent and unreliableRemoteEvent.FireServer or nil
-local originalBindableEvent = bindableEvent.Fire
-local originalBindableFunction = bindableFunction.Invoke
+Ext.originalUnreliableEvent = Ext.unreliableRemoteEvent and Ext.unreliableRemoteEvent.FireServer or nil
+Ext.originalBindableEvent = Ext.bindableEvent.Fire
+Ext.originalBindableFunction = Ext.bindableFunction.Invoke
 local GetDebugIDInvoke = GetDebugIdHandler.Invoke
 
-local spooflist = {}
-local incomingConnections = {}
-local incomingDescendantConn = nil
-local wrappedClientInvokes = setmetatable({}, { __mode = "k" })
-local getcallbackvalue = getcallbackvalue or getcallbackmember
-local originalnewindex = nil
-local stateWatchConnections = {}
-local groupedLogs = {}
-local currentSearchText = ""
-local FILTER_MODES = { "ALL", "OUT", "IN", "URE", "BIND", "STATE" }
-local currentFilterIndex = 1
-local currentTypeFilter = "ALL"
+Ext.spooflist = {}
+Ext.incomingConnections = {}
+Ext.incomingDescendantConn = nil
+Ext.wrappedClientInvokes = setmetatable({}, { __mode = "k" })
+Ext.getcallbackvalue = (getgenv and getgenv().getcallbackvalue) or getcallbackmember
+Ext.originalnewindex = nil
+Ext.stateWatchConnections = {}
+Ext.groupedLogs = {}
+Ext.currentSearchText = ""
+Ext.FILTER_MODES = { "ALL", "OUT", "IN", "URE", "BIND", "STATE" }
+Ext.currentFilterIndex = 1
+Ext.currentTypeFilter = "ALL"
 
-local function isInternalInstance(obj)
+function Ext.isInternalInstance(obj)
     if obj == NamecallHandler or obj == IndexHandler or obj == GetDebugIdHandler
-        or obj == remoteEvent or obj == remoteFunction or obj == unreliableRemoteEvent
-        or obj == bindableEvent or obj == bindableFunction or obj == Storage then
+        or obj == remoteEvent or obj == remoteFunction or obj == Ext.unreliableRemoteEvent
+        or obj == Ext.bindableEvent or obj == Ext.bindableFunction or obj == Storage then
         return true
     end
     local ok, desc = pcall(obj.IsDescendantOf, obj, Storage)
@@ -1018,7 +1020,7 @@ end
 --- @param remote any
 --- @param function_info string
 --- @param blocked any
-local REMOTE_TYPE_COLORS = {
+Ext.REMOTE_TYPE_COLORS = {
     event = Color3.fromRGB(255, 242, 0),
     ["function"] = Color3.fromRGB(99, 86, 245),
     unreliable = Color3.fromRGB(255, 165, 0),
@@ -1029,7 +1031,7 @@ local REMOTE_TYPE_COLORS = {
     state = Color3.fromRGB(70, 175, 255),
 }
 
-local REMOTE_TYPE_PREFIX = {
+Ext.REMOTE_TYPE_PREFIX = {
     event = "",
     ["function"] = "",
     unreliable = "[URE] ",
@@ -1040,21 +1042,21 @@ local REMOTE_TYPE_PREFIX = {
     state = "[STATE] ",
 }
 
-local function matchesLogFilter(log)
-    if currentTypeFilter == "OUT" then
+function Ext.matchesLogFilter(log)
+    if Ext.currentTypeFilter == "OUT" then
         if log.Direction ~= "OUT" or log.LogType == "state" then return false end
-    elseif currentTypeFilter == "IN" then
+    elseif Ext.currentTypeFilter == "IN" then
         if log.Direction ~= "IN" then return false end
-    elseif currentTypeFilter == "URE" then
+    elseif Ext.currentTypeFilter == "URE" then
         if log.LogType ~= "unreliable" then return false end
-    elseif currentTypeFilter == "BIND" then
+    elseif Ext.currentTypeFilter == "BIND" then
         if log.LogType ~= "bindable_event" and log.LogType ~= "bindable_function" then return false end
-    elseif currentTypeFilter == "STATE" then
+    elseif Ext.currentTypeFilter == "STATE" then
         if log.LogType ~= "state" then return false end
     end
 
-    if currentSearchText ~= "" then
-        local q = lower(currentSearchText)
+    if Ext.currentSearchText ~= "" then
+        local q = lower(Ext.currentSearchText)
         local n = lower(tostring(log.Name or ""))
         if not string.find(n, q, 1, true) then
             local okFull, full = pcall(function() return log.Remote and log.Remote:GetFullName() or "" end)
@@ -1066,24 +1068,24 @@ local function matchesLogFilter(log)
     return true
 end
 
-local function applyLogFilters()
+function Ext.applyLogFilters()
     for _, log in next, logs do
         if log.Log and log.Log.Parent then
-            log.Log.Visible = matchesLogFilter(log)
+            log.Log.Visible = Ext.matchesLogFilter(log)
         end
     end
     updateRemoteCanvas()
 end
 
-local function formatCallCount(n)
+function Ext.formatCallCount(n)
     if n >= 1000 then
         return "999+"
     end
     return tostring(n)
 end
 
-local function makeDisplayLabel(logType, remoteName, spoofed, count)
-    local prefix = REMOTE_TYPE_PREFIX[logType] or ""
+function Ext.makeDisplayLabel(logType, remoteName, spoofed, count)
+    local prefix = Ext.REMOTE_TYPE_PREFIX[logType] or ""
     if spoofed then
         prefix = "[SPF] " .. prefix
     end
@@ -1098,8 +1100,8 @@ function newRemote(logType, data)
     local direction = data.direction or "OUT"
     local groupKey = direction .. ":" .. tostring(logType) .. ":" .. tostring(data.id or remote.Name)
 
-    if configs.groupremotes and groupedLogs[groupKey] and groupedLogs[groupKey].Log and groupedLogs[groupKey].Log.Parent then
-        local existing = groupedLogs[groupKey]
+    if configs.groupremotes and Ext.groupedLogs[groupKey] and Ext.groupedLogs[groupKey].Log and Ext.groupedLogs[groupKey].Log.Parent then
+        local existing = Ext.groupedLogs[groupKey]
         existing.CallCount = (existing.CallCount or 1) + 1
         existing.History = existing.History or {}
         table.insert(existing.History, {
@@ -1130,17 +1132,17 @@ function newRemote(logType, data)
         existing.Log.LayoutOrder = layoutOrderNum
         layoutOrderNum -= 1
         if existing.TextLabel then
-            existing.TextLabel.Text = makeDisplayLabel(logType, remote.Name, existing.Spoofed, existing.CallCount)
+            existing.TextLabel.Text = Ext.makeDisplayLabel(logType, remote.Name, existing.Spoofed, existing.CallCount)
         end
-        existing.Log.Visible = matchesLogFilter(existing)
+        existing.Log.Visible = Ext.matchesLogFilter(existing)
         updateRemoteCanvas()
         return
     end
 
-    local displayName = makeDisplayLabel(logType, remote.Name, data.spoofed, 1)
+    local displayName = Ext.makeDisplayLabel(logType, remote.Name, data.spoofed, 1)
 
     local RemoteTemplate = Create("Frame",{LayoutOrder = layoutOrderNum,Name = "RemoteTemplate",Parent = LogList,BackgroundColor3 = Color3.new(1, 1, 1),BackgroundTransparency = 1,Size = UDim2.new(0, 117, 0, 27)})
-    local ColorBar = Create("Frame",{Name = "ColorBar",Parent = RemoteTemplate,BackgroundColor3 = REMOTE_TYPE_COLORS[logType] or Color3.fromRGB(99, 86, 245),BorderSizePixel = 0,Position = UDim2.new(0, 0, 0, 1),Size = UDim2.new(0, 7, 0, 18),ZIndex = 2})
+    local ColorBar = Create("Frame",{Name = "ColorBar",Parent = RemoteTemplate,BackgroundColor3 = Ext.REMOTE_TYPE_COLORS[logType] or Color3.fromRGB(99, 86, 245),BorderSizePixel = 0,Position = UDim2.new(0, 0, 0, 1),Size = UDim2.new(0, 7, 0, 18),ZIndex = 2})
     local Text = Create("TextLabel",{TextTruncate = Enum.TextTruncate.AtEnd,Name = "Text",Parent = RemoteTemplate,BackgroundColor3 = Color3.new(1, 1, 1),BackgroundTransparency = 1,Position = UDim2.new(0, 12, 0, 1),Size = UDim2.new(0, 105, 0, 18),ZIndex = 2,Font = Enum.Font.SourceSans,Text = displayName,TextColor3 = Color3.new(1, 1, 1),TextSize = 14,TextXAlignment = Enum.TextXAlignment.Left})
     local Button = Create("TextButton",{Name = "Button",Parent = RemoteTemplate,BackgroundColor3 = Color3.new(0, 0, 0),BackgroundTransparency = 0.75,BorderColor3 = Color3.new(1, 1, 1),Position = UDim2.new(0, 0, 0, 1),Size = UDim2.new(0, 117, 0, 18),AutoButtonColor = false,Font = Enum.Font.SourceSans,Text = "",TextColor3 = Color3.new(0, 0, 0),TextSize = 14})
 
@@ -1184,8 +1186,8 @@ function newRemote(logType, data)
     }
 
     logs[#logs + 1] = log
-    groupedLogs[groupKey] = log
-    RemoteTemplate.Visible = matchesLogFilter(log)
+    Ext.groupedLogs[groupKey] = log
+    RemoteTemplate.Visible = Ext.matchesLogFilter(log)
 
     local connect = Button.MouseButton1Click:Connect(function()
         logthread(running())
@@ -1194,7 +1196,7 @@ function newRemote(logType, data)
             log.GenScript = string.format(
                 "-- [STATE WATCHER] %s\n-- Target: %s\n-- Key/Prop: %s\nlocal newValue = %s",
                 tostring(log.Method or "StateChanged"),
-                safeInstancePath(log.Remote),
+                Ext.safeInstancePath(log.Remote),
                 tostring(log.args and log.args[1] or ""),
                 v2s(log.args and log.args[2])
             )
@@ -1204,7 +1206,7 @@ function newRemote(logType, data)
                 log.GenScript = "-- THIS REMOTE WAS PREVENTED FROM FIRING TO THE SERVER BY SIMPLESPY\n\n" .. log.GenScript
             end
             if log.CallCount and log.CallCount > 1 then
-                log.GenScript = string.format("-- [GROUPED] Call %d/%d (total hits: %s) — use Prev/Next Call to inspect history\n", log.HistoryIndex or 1, #(log.History or {}), formatCallCount(log.CallCount)) .. log.GenScript
+                log.GenScript = string.format("-- [GROUPED] Call %d/%d (total hits: %s) — use Prev/Next Call to inspect history\n", log.HistoryIndex or 1, #(log.History or {}), Ext.formatCallCount(log.CallCount)) .. log.GenScript
             end
         end
         if selected == log and RemoteTemplate then
@@ -1228,7 +1230,7 @@ function genPseudo(remote, args, logMeta)
     elseif remote:IsA("BindableFunction") then
         methodName = "Invoke"
     end
-    local remotePath = safeInstancePath(remote)
+    local remotePath = Ext.safeInstancePath(remote)
     local isNetworkRemote = remote:IsA("RemoteEvent") or remote:IsA("UnreliableRemoteEvent") or remote:IsA("RemoteFunction")
     local count = (args and (args.n or #args)) or 0
     if count == 0 then
@@ -1269,7 +1271,7 @@ function buildArgSummary(log)
     local linesOut = {
         "-- Arg Summary for: " .. tostring(log.Name) .. " (" .. tostring(log.Direction or "OUT") .. " / " .. tostring(log.Method or "?") .. ")",
         "-- Path: " .. safeInstancePath(log.Remote),
-        "-- Caller: " .. (log.Source and safeInstancePath(log.Source) or "nil"),
+        "-- Caller: " .. (log.Source and Ext.safeInstancePath(log.Source) or "nil"),
         ""
     }
     local args = log.args or {}
@@ -1528,7 +1530,7 @@ ufunctions = {
     end,
 }
 
-local function decodeBufferPreview(b)
+function Ext.decodeBufferPreview(b)
     if not buffer or not buffer.len or not buffer.tostring then
         return "buffer.create(0) --[[buffer library unavailable]]"
     end
@@ -1566,7 +1568,7 @@ local function decodeBufferPreview(b)
     )
 end
 
-local function toUnicode(str)
+function Ext.toUnicode(str)
     local ok, result = pcall(function()
         local parts = {}
         for _, cp in utf8.codes(str) do
@@ -1577,7 +1579,7 @@ local function toUnicode(str)
     return ok and result or nil
 end
 
-local function hasNonAscii(str)
+function Ext.hasNonAscii(str)
     for idx = 1, #str do
         local b = string.byte(str, idx)
         if b > 126 or (b < 32 and b ~= 9 and b ~= 10 and b ~= 13) then
@@ -1587,7 +1589,7 @@ local function hasNonAscii(str)
     return false
 end
 
-local function safeInstancePath(inst)
+function Ext.safeInstancePath(inst)
     if typeof(inst) ~= "Instance" then
         return "nil"
     end
@@ -1600,8 +1602,8 @@ local function safeInstancePath(inst)
     local head
     if #name == 0 then
         head = '[""]'
-    elseif hasNonAscii(name) then
-        local u = toUnicode(name)
+    elseif Ext.hasNonAscii(name) then
+        local u = Ext.toUnicode(name)
         head = "[" .. (u or ('"' .. name:gsub('\\', '\\\\'):gsub('"', '\\"') .. '"')) .. "]"
     elseif name:match("^[%a_][%w_]*$") then
         head = "." .. name
@@ -1621,12 +1623,12 @@ local function safeInstancePath(inst)
     if inst == Players.LocalPlayer then
         return 'game:GetService("Players").LocalPlayer'
     end
-    return safeInstancePath(inst.Parent) .. head
+    return Ext.safeInstancePath(inst.Parent) .. head
 end
 
 local typeofv2sfunctions = {
     buffer = function(v)
-        return decodeBufferPreview(v)
+        return Ext.decodeBufferPreview(v)
     end,
     number = function(v)
         local number = tostring(v)
@@ -1946,10 +1948,10 @@ function formatstr(s, indentation)
     if not indentation then
         indentation = 0
     end
-    if #s > 0 and #s <= 256 and hasNonAscii(s) then
+    if #s > 0 and #s <= 256 and Ext.hasNonAscii(s) then
         local okLen, utfLen = pcall(utf8.len, s)
         if okLen and utfLen then
-            local uni = toUnicode(s)
+            local uni = Ext.toUnicode(s)
             if uni then
                 return uni
             end
@@ -2123,7 +2125,7 @@ local function tablecheck(tabletocheck,instance,id)
     return tabletocheck[id] or tabletocheck[instance.Name]
 end
 
-local function isSupportedOutgoing(remote, methodLower)
+function Ext.isSupportedOutgoing(remote, methodLower)
     if IsA(remote, "RemoteEvent") and methodLower == "fireserver" then
         return true, "event"
     elseif configs.unreliableenabled and IsA(remote, "UnreliableRemoteEvent") and methodLower == "fireserver" then
@@ -2138,14 +2140,14 @@ local function isSupportedOutgoing(remote, methodLower)
     return false, nil
 end
 
-local function resolveSpoofRule(remote, id)
+function Ext.resolveSpoofRule(remote, id)
     if not configs.spoofenabled then
         return nil
     end
-    return spooflist[id] or spooflist[remote.Name]
+    return Ext.spooflist[id] or Ext.spooflist[remote.Name]
 end
 
-local function applySpoof(rule, remote, args, method)
+function Ext.applySpoof(rule, remote, args, method)
     if type(rule) == "function" then
         local ok, newArgs, shouldBlock = pcall(rule, remote, deepclone(args), method)
         if ok then
@@ -2171,7 +2173,7 @@ function SimpleSpy:SetSpoof(target, handlerOrArgs)
     if type(key) ~= "string" then
         return false
     end
-    spooflist[key] = handlerOrArgs
+    Ext.spooflist[key] = handlerOrArgs
     return true
 end
 
@@ -2181,16 +2183,16 @@ function SimpleSpy:RemoveSpoof(target)
         key = OldDebugId(target)
     end
     if type(key) == "string" then
-        spooflist[key] = nil
+        Ext.spooflist[key] = nil
     end
 end
 
 function SimpleSpy:ClearSpoofs()
-    clear(spooflist)
+    clear(Ext.spooflist)
 end
 
 function SimpleSpy:GetSpoofs()
-    return spooflist
+    return Ext.spooflist
 end
 
 function remoteHandler(data)
@@ -2244,16 +2246,16 @@ function remoteHandler(data)
     end
 end
 
-local function attachIncomingRemote(obj)
+function Ext.attachIncomingRemote(obj)
     if not configs.logincoming then
         return
     end
-    if typeof(obj) ~= "Instance" or isInternalInstance(obj) then
+    if typeof(obj) ~= "Instance" or Ext.isInternalInstance(obj) then
         return
     end
 
     if IsA(obj, "RemoteEvent") or IsA(obj, "UnreliableRemoteEvent") then
-        if incomingConnections[obj] then
+        if Ext.incomingConnections[obj] then
             return
         end
         local ok, conn = pcall(function()
@@ -2281,12 +2283,12 @@ local function attachIncomingRemote(obj)
             end)
         end)
         if ok and conn then
-            incomingConnections[obj] = conn
+            Ext.incomingConnections[obj] = conn
         end
-    elseif IsA(obj, "RemoteFunction") and getcallbackvalue then
+    elseif IsA(obj, "RemoteFunction") and Ext.getcallbackvalue then
         pcall(function()
-            local cb = getcallbackvalue(obj, "OnClientInvoke")
-            if type(cb) == "function" and not wrappedClientInvokes[cb] then
+            local cb = Ext.getcallbackvalue(obj, "OnClientInvoke")
+            if type(cb) == "function" and not Ext.wrappedClientInvokes[cb] then
                 local wrapper
                 wrapper = function(...)
                     if not toggle or not configs.logincoming then
@@ -2316,49 +2318,49 @@ local function attachIncomingRemote(obj)
                     end
                     return unpack(ret, 1, ret.n)
                 end
-                wrappedClientInvokes[wrapper] = true
+                Ext.wrappedClientInvokes[wrapper] = true
                 obj.OnClientInvoke = wrapper
             end
         end)
     end
 end
 
-local function enableIncomingSpy()
-    if incomingDescendantConn then
-        incomingDescendantConn:Disconnect()
-        incomingDescendantConn = nil
+function Ext.enableIncomingSpy()
+    if Ext.incomingDescendantConn then
+        Ext.incomingDescendantConn:Disconnect()
+        Ext.incomingDescendantConn = nil
     end
     for _, inst in next, game:GetDescendants() do
         if IsA(inst, "RemoteEvent") or IsA(inst, "UnreliableRemoteEvent") or IsA(inst, "RemoteFunction") then
-            attachIncomingRemote(inst)
+            Ext.attachIncomingRemote(inst)
         end
     end
-    incomingDescendantConn = game.DescendantAdded:Connect(function(inst)
+    Ext.incomingDescendantConn = game.DescendantAdded:Connect(function(inst)
         if configs.logincoming and (IsA(inst, "RemoteEvent") or IsA(inst, "UnreliableRemoteEvent") or IsA(inst, "RemoteFunction")) then
-            attachIncomingRemote(inst)
+            Ext.attachIncomingRemote(inst)
         end
     end)
 end
 
-local function disableIncomingSpy()
-    if incomingDescendantConn then
-        incomingDescendantConn:Disconnect()
-        incomingDescendantConn = nil
+function Ext.disableIncomingSpy()
+    if Ext.incomingDescendantConn then
+        Ext.incomingDescendantConn:Disconnect()
+        Ext.incomingDescendantConn = nil
     end
-    for obj, conn in next, incomingConnections do
+    for obj, conn in next, Ext.incomingConnections do
         pcall(conn.Disconnect, conn)
-        incomingConnections[obj] = nil
+        Ext.incomingConnections[obj] = nil
     end
 end
 
 local newindex = function(method,originalfunction,...)
     if typeof(...) == 'Instance' then
         local rawObj = (...)
-        if isInternalInstance(rawObj) then
+        if Ext.isInternalInstance(rawObj) then
             return originalfunction(...)
         end
         local remote = cloneref(rawObj)
-        local supported = isSupportedOutgoing(remote, lower(method))
+        local supported = Ext.isSupportedOutgoing(remote, lower(method))
 
         if supported then
             local fromExec = checkcaller()
@@ -2369,9 +2371,9 @@ local newindex = function(method,originalfunction,...)
 
             local sendArgs = args
             local spoofed = false
-            local spoofRule = not blockcheck and resolveSpoofRule(remote, id) or nil
+            local spoofRule = not blockcheck and Ext.resolveSpoofRule(remote, id) or nil
             if spoofRule then
-                local modArgs, spoofBlock, didSpoof = applySpoof(spoofRule, remote, args, method)
+                local modArgs, spoofBlock, didSpoof = Ext.applySpoof(spoofRule, remote, args, method)
                 if spoofBlock then
                     blockcheck = true
                 elseif didSpoof and modArgs then
@@ -2444,11 +2446,11 @@ local newnamecall = newcclosure(function(...)
         if methodLower == "fireserver" or methodLower == "invokeserver" or methodLower == "fire" or methodLower == "invoke" then
             if typeof(...) == 'Instance' then
                 local rawObj = (...)
-                if isInternalInstance(rawObj) then
+                if Ext.isInternalInstance(rawObj) then
                     return originalnamecall(...)
                 end
                 local remote = cloneref(rawObj)
-                local supported = isSupportedOutgoing(remote, methodLower)
+                local supported = Ext.isSupportedOutgoing(remote, methodLower)
 
                 if supported then
                     local fromExec = checkcaller()
@@ -2459,9 +2461,9 @@ local newnamecall = newcclosure(function(...)
 
                     local sendArgs = args
                     local spoofed = false
-                    local spoofRule = not blockcheck and resolveSpoofRule(remote, id) or nil
+                    local spoofRule = not blockcheck and Ext.resolveSpoofRule(remote, id) or nil
                     if spoofRule then
-                        local modArgs, spoofBlock, didSpoof = applySpoof(spoofRule, remote, args, method)
+                        local modArgs, spoofBlock, didSpoof = Ext.applySpoof(spoofRule, remote, args, method)
                         if spoofBlock then
                             blockcheck = true
                         elseif didSpoof and modArgs then
@@ -2538,27 +2540,27 @@ local newInvokeServer = newcclosure(function(...)
     return newindex("InvokeServer",originalFunction,...)
 end)
 
-local newUnreliableFireServer = newcclosure(function(...)
-    return newindex("FireServer",originalUnreliableEvent,...)
+Ext.newUnreliableFireServer = newcclosure(function(...)
+    return newindex("FireServer",Ext.originalUnreliableEvent,...)
 end)
 
-local newBindableFire = newcclosure(function(...)
-    return newindex("Fire",originalBindableEvent,...)
+Ext.newBindableFire = newcclosure(function(...)
+    return newindex("Fire",Ext.originalBindableEvent,...)
 end)
 
-local newBindableInvoke = newcclosure(function(...)
-    return newindex("Invoke",originalBindableFunction,...)
+Ext.newBindableInvoke = newcclosure(function(...)
+    return newindex("Invoke",Ext.originalBindableFunction,...)
 end)
 
-local function disableStateWatcher()
-    for _, conn in next, stateWatchConnections do
+function Ext.disableStateWatcher()
+    for _, conn in next, Ext.stateWatchConnections do
         pcall(conn.Disconnect, conn)
     end
-    clear(stateWatchConnections)
+    clear(Ext.stateWatchConnections)
 end
 
-local function watchInstanceState(inst)
-    if typeof(inst) ~= "Instance" or isInternalInstance(inst) then
+function Ext.watchInstanceState(inst)
+    if typeof(inst) ~= "Instance" or Ext.isInternalInstance(inst) then
         return
     end
     local okA, connA = pcall(function()
@@ -2576,7 +2578,7 @@ local function watchInstanceState(inst)
         end)
     end)
     if okA and connA then
-        table.insert(stateWatchConnections, connA)
+        table.insert(Ext.stateWatchConnections, connA)
     end
     if IsA(inst, "ValueBase") then
         local okV, connV = pcall(function()
@@ -2593,51 +2595,51 @@ local function watchInstanceState(inst)
             end)
         end)
         if okV and connV then
-            table.insert(stateWatchConnections, connV)
+            table.insert(Ext.stateWatchConnections, connV)
         end
     end
 end
 
 function SimpleSpy:WatchState(inst)
-    watchInstanceState(inst)
+    Ext.watchInstanceState(inst)
 end
 
 function SimpleSpy:DisableStateWatch()
-    disableStateWatcher()
+    Ext.disableStateWatcher()
 end
 
-local function enableDefaultStateWatcher()
-    disableStateWatcher()
+function Ext.enableDefaultStateWatcher()
+    Ext.disableStateWatcher()
     local rs = SafeGetService("ReplicatedStorage")
-    watchInstanceState(rs)
+    Ext.watchInstanceState(rs)
     if Players.LocalPlayer then
-        watchInstanceState(Players.LocalPlayer)
+        Ext.watchInstanceState(Players.LocalPlayer)
     end
     for _, desc in next, rs:GetDescendants() do
         if IsA(desc, "ValueBase") then
-            watchInstanceState(desc)
+            Ext.watchInstanceState(desc)
         end
     end
 end
 
 local function disablehooks()
-    disableIncomingSpy()
-    disableStateWatcher()
+    Ext.disableIncomingSpy()
+    Ext.disableStateWatcher()
     if synv3 then
         pcall(unhook, getrawmetatable(game).__namecall, originalnamecall)
         pcall(unhook, Instance.new("RemoteEvent").FireServer, originalEvent)
         pcall(unhook, Instance.new("RemoteFunction").InvokeServer, originalFunction)
-        if originalUnreliableEvent then
-            pcall(unhook, Instance.new("UnreliableRemoteEvent").FireServer, originalUnreliableEvent)
+        if Ext.originalUnreliableEvent then
+            pcall(unhook, Instance.new("UnreliableRemoteEvent").FireServer, Ext.originalUnreliableEvent)
         end
-        pcall(unhook, Instance.new("BindableEvent").Fire, originalBindableEvent)
-        pcall(unhook, Instance.new("BindableFunction").Invoke, originalBindableFunction)
+        pcall(unhook, Instance.new("BindableEvent").Fire, Ext.originalBindableEvent)
+        pcall(unhook, Instance.new("BindableFunction").Invoke, Ext.originalBindableFunction)
         pcall(restorefunction, originalnamecall)
         pcall(restorefunction, originalEvent)
         pcall(restorefunction, originalFunction)
-        if originalUnreliableEvent then pcall(restorefunction, originalUnreliableEvent) end
-        pcall(restorefunction, originalBindableEvent)
-        pcall(restorefunction, originalBindableFunction)
+        if Ext.originalUnreliableEvent then pcall(restorefunction, Ext.originalUnreliableEvent) end
+        pcall(restorefunction, Ext.originalBindableEvent)
+        pcall(restorefunction, Ext.originalBindableFunction)
     else
         if hookmetamethod then
             pcall(hookmetamethod, game, "__namecall", originalnamecall)
@@ -2646,11 +2648,11 @@ local function disablehooks()
         end
         pcall(hookfunction, Instance.new("RemoteEvent").FireServer, originalEvent)
         pcall(hookfunction, Instance.new("RemoteFunction").InvokeServer, originalFunction)
-        if originalUnreliableEvent then
-            pcall(hookfunction, Instance.new("UnreliableRemoteEvent").FireServer, originalUnreliableEvent)
+        if Ext.originalUnreliableEvent then
+            pcall(hookfunction, Instance.new("UnreliableRemoteEvent").FireServer, Ext.originalUnreliableEvent)
         end
-        pcall(hookfunction, Instance.new("BindableEvent").Fire, originalBindableEvent)
-        pcall(hookfunction, Instance.new("BindableFunction").Invoke, originalBindableFunction)
+        pcall(hookfunction, Instance.new("BindableEvent").Fire, Ext.originalBindableEvent)
+        pcall(hookfunction, Instance.new("BindableFunction").Invoke, Ext.originalBindableFunction)
     end
 end
 
@@ -2662,14 +2664,14 @@ function toggleSpy()
             oldnamecall = hook(getrawmetatable(game).__namecall,clonefunction(newnamecall))
             originalEvent = hook(Instance.new("RemoteEvent").FireServer, clonefunction(newFireServer))
             originalFunction = hook(Instance.new("RemoteFunction").InvokeServer, clonefunction(newInvokeServer))
-            if unreliableRemoteEvent then
-                local okU, origU = pcall(hook, unreliableRemoteEvent.FireServer, clonefunction(newUnreliableFireServer))
-                if okU and origU then originalUnreliableEvent = origU end
+            if Ext.unreliableRemoteEvent then
+                local okU, origU = pcall(hook, Ext.unreliableRemoteEvent.FireServer, clonefunction(Ext.newUnreliableFireServer))
+                if okU and origU then Ext.originalUnreliableEvent = origU end
             end
-            local okBE, origBE = pcall(hook, bindableEvent.Fire, clonefunction(newBindableFire))
-            if okBE and origBE then originalBindableEvent = origBE end
-            local okBF, origBF = pcall(hook, bindableFunction.Invoke, clonefunction(newBindableInvoke))
-            if okBF and origBF then originalBindableFunction = origBF end
+            local okBE, origBE = pcall(hook, Ext.bindableEvent.Fire, clonefunction(Ext.newBindableFire))
+            if okBE and origBE then Ext.originalBindableEvent = origBE end
+            local okBF, origBF = pcall(hook, Ext.bindableFunction.Invoke, clonefunction(Ext.newBindableInvoke))
+            if okBF and origBF then Ext.originalBindableFunction = origBF end
         else
             if hookmetamethod then
                 oldnamecall = hookmetamethod(game, "__namecall", clonefunction(newnamecall))
@@ -2678,20 +2680,20 @@ function toggleSpy()
             end
             originalEvent = hookfunction(Instance.new("RemoteEvent").FireServer, clonefunction(newFireServer))
             originalFunction = hookfunction(Instance.new("RemoteFunction").InvokeServer, clonefunction(newInvokeServer))
-            if unreliableRemoteEvent then
-                local okU, origU = pcall(hookfunction, unreliableRemoteEvent.FireServer, clonefunction(newUnreliableFireServer))
-                if okU and origU then originalUnreliableEvent = origU end
+            if Ext.unreliableRemoteEvent then
+                local okU, origU = pcall(hookfunction, Ext.unreliableRemoteEvent.FireServer, clonefunction(Ext.newUnreliableFireServer))
+                if okU and origU then Ext.originalUnreliableEvent = origU end
             end
-            local okBE, origBE = pcall(hookfunction, bindableEvent.Fire, clonefunction(newBindableFire))
-            if okBE and origBE then originalBindableEvent = origBE end
-            local okBF, origBF = pcall(hookfunction, bindableFunction.Invoke, clonefunction(newBindableInvoke))
-            if okBF and origBF then originalBindableFunction = origBF end
+            local okBE, origBE = pcall(hookfunction, Ext.bindableEvent.Fire, clonefunction(Ext.newBindableFire))
+            if okBE and origBE then Ext.originalBindableEvent = origBE end
+            local okBF, origBF = pcall(hookfunction, Ext.bindableFunction.Invoke, clonefunction(Ext.newBindableInvoke))
+            if okBF and origBF then Ext.originalBindableFunction = origBF end
         end
         originalnamecall = originalnamecall or function(...)
             return oldnamecall(...)
         end
         if configs.logincoming then
-            enableIncomingSpy()
+            Ext.enableIncomingSpy()
         end
     else
         disablehooks()
@@ -2720,9 +2722,9 @@ local function shutdown()
     clear(running_threads)
     clear(connections)
     clear(logs)
-    clear(groupedLogs)
+    clear(Ext.groupedLogs)
     clear(remoteLogs)
-    clear(spooflist)
+    clear(Ext.spooflist)
     disablehooks()
     SimpleSpy3:Destroy()
     Storage:Destroy()
@@ -2970,7 +2972,7 @@ newButton(
     function()
         TextLabel.Text = "Clearing..."
         clear(logs)
-        clear(groupedLogs)
+        clear(Ext.groupedLogs)
         for i,v in next, LogList:GetChildren() do
             if not v:IsA("UIListLayout") then
                 v:Destroy()
@@ -2989,7 +2991,7 @@ newButton(
     function()
         if selected then
             if selected.GroupKey then
-                groupedLogs[selected.GroupKey] = nil
+                Ext.groupedLogs[selected.GroupKey] = nil
             end
             for i = #logs, 1, -1 do
                 if logs[i] == selected then
@@ -3095,28 +3097,28 @@ newButton(
 )
 
 --- Web Dashboard realtime sync helper (non-blocking background POST)
-local cachedMapName = nil
-local function getMapName()
-    if cachedMapName then return cachedMapName end
+Ext.cachedMapName = nil
+function Ext.getMapName()
+    if Ext.cachedMapName then return Ext.cachedMapName end
     local ok, info = pcall(function()
         return SafeGetService("MarketplaceService"):GetProductInfo(game.PlaceId)
     end)
     if ok and type(info) == "table" and type(info.Name) == "string" and #info.Name > 0 then
-        cachedMapName = info.Name
+        Ext.cachedMapName = info.Name
     else
-        cachedMapName = "Place_" .. tostring(game.PlaceId)
+        Ext.cachedMapName = "Place_" .. tostring(game.PlaceId)
     end
-    return cachedMapName
+    return Ext.cachedMapName
 end
 
-local function getWebBaseUrl()
+function Ext.getWebBaseUrl()
     local gUrl = getgenv and getgenv().SimpleSpyWebUrl
     local url = (type(gUrl) == "string" and #gUrl > 0) and gUrl or (type(configs.weburl) == "string" and configs.weburl or "")
     return (url:gsub("/+$", ""))
 end
 
-local function sendToWebDashboard(payload)
-    local baseUrl = getWebBaseUrl()
+function Ext.sendToWebDashboard(payload)
+    local baseUrl = Ext.getWebBaseUrl()
     if #baseUrl == 0 then
         return false, "Set getgenv().SimpleSpyWebUrl first"
     end
@@ -3124,7 +3126,7 @@ local function sendToWebDashboard(payload)
     if not reqFn then
         return false, "Executor missing HTTP request()"
     end
-    payload.mapName = payload.mapName or getMapName()
+    payload.mapName = payload.mapName or Ext.getMapName()
     payload.placeId = payload.placeId or game.PlaceId
     payload.timestamp = payload.timestamp or os.time()
     spawn(function()
@@ -3158,7 +3160,7 @@ function SimpleSpy:SetWebUrl(url)
 end
 
 function SimpleSpy:SendToWeb(payload)
-    return sendToWebDashboard(payload)
+    return Ext.sendToWebDashboard(payload)
 end
 
 --- Attempts to decompile the source script (and auto-syncs to Web Dashboard if enabled)
@@ -3174,7 +3176,7 @@ newButton("Decompile",
 
                     xpcall(function()
                         local decompiledsource = decompile(Source):gsub("-- Decompiled with the Synapse X Luau decompiler.","")
-                        local Sourcev2s = safeInstancePath(Source)
+                        local Sourcev2s = Ext.safeInstancePath(Source)
                         if decompiledsource:find("script") and Sourcev2s then
                             DecompiledScripts[Source] = ("local script = %s\n%s"):format(Sourcev2s, decompiledsource)
                         else
@@ -3187,12 +3189,12 @@ newButton("Decompile",
                 local resultSrc = DecompiledScripts[Source] or "--No Source Found"
                 codebox:setRaw(resultSrc)
                 TextLabel.Text = "Done!"
-                if configs.websync and #getWebBaseUrl() > 0 and DecompiledScripts[Source] then
-                    sendToWebDashboard({
+                if configs.websync and #Ext.getWebBaseUrl() > 0 and DecompiledScripts[Source] then
+                    Ext.sendToWebDashboard({
                         entryType = "decompile",
                         title = Source.Name,
-                        path = safeInstancePath(Source),
-                        caller = selected.Remote and safeInstancePath(selected.Remote) or "",
+                        path = Ext.safeInstancePath(Source),
+                        caller = selected.Remote and Ext.safeInstancePath(selected.Remote) or "",
                         method = selected.Method or "Decompile",
                         direction = selected.Direction or "OUT",
                         code = resultSrc,
@@ -3215,11 +3217,11 @@ newButton("Send Web",
             TextLabel.Text = "CodeBox is empty!"
             return
         end
-        local ok, msg = sendToWebDashboard({
+        local ok, msg = Ext.sendToWebDashboard({
             entryType = (selected and selected.LogType == "state") and "state" or "remote",
             title = selected and selected.Name or "CodeBox Snippet",
-            path = (selected and selected.Remote) and safeInstancePath(selected.Remote) or "",
-            caller = (selected and selected.Source) and safeInstancePath(selected.Source) or "",
+            path = (selected and selected.Remote) and Ext.safeInstancePath(selected.Remote) or "",
+            caller = (selected and selected.Source) and Ext.safeInstancePath(selected.Source) or "",
             method = selected and selected.Method or "Snippet",
             direction = selected and selected.Direction or "OUT",
             code = codeStr,
@@ -3229,7 +3231,7 @@ newButton("Send Web",
 )
 
 newButton("Web Sync",
-    function() return string.format("[%s] Auto-send Decompile output to Web Dashboard (%s)", configs.websync and "ENABLED" or "DISABLED", #getWebBaseUrl() > 0 and getWebBaseUrl() or "URL unset") end,
+    function() return string.format("[%s] Auto-send Decompile output to Web Dashboard (%s)", configs.websync and "ENABLED" or "DISABLED", #Ext.getWebBaseUrl() > 0 and Ext.getWebBaseUrl() or "URL unset") end,
     function()
         configs.websync = not configs.websync
         TextLabel.Text = string.format("[%s] Web Sync", configs.websync and "ENABLED" or "DISABLED")
@@ -3270,9 +3272,9 @@ newButton(
     function()
         configs.logincoming = not configs.logincoming
         if configs.logincoming and toggle then
-            enableIncomingSpy()
+            Ext.enableIncomingSpy()
         else
-            disableIncomingSpy()
+            Ext.disableIncomingSpy()
         end
         TextLabel.Text = string.format("[%s] Incoming Spy (OnClientEvent / OnClientInvoke)", configs.logincoming and "ENABLED" or "DISABLED")
     end
@@ -3398,37 +3400,37 @@ function()
 end)
 
 --- H1/H2/H3 LeftPanel Search, Type Filter & Group Toggle wiring
-SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
-    currentSearchText = SearchBox.Text or ""
-    applyLogFilters()
+Ext.SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+    Ext.currentSearchText = Ext.SearchBox.Text or ""
+    Ext.applyLogFilters()
 end)
 
-SearchResetBtn.MouseButton1Click:Connect(function()
-    SearchBox.Text = ""
-    currentSearchText = ""
-    currentFilterIndex = 1
-    currentTypeFilter = "ALL"
-    TypeFilterBtn.Text = "F: ALL"
-    applyLogFilters()
+Ext.SearchResetBtn.MouseButton1Click:Connect(function()
+    Ext.SearchBox.Text = ""
+    Ext.currentSearchText = ""
+    Ext.currentFilterIndex = 1
+    Ext.currentTypeFilter = "ALL"
+    Ext.TypeFilterBtn.Text = "F: ALL"
+    Ext.applyLogFilters()
 end)
 
-TypeFilterBtn.MouseButton1Click:Connect(function()
-    currentFilterIndex = (currentFilterIndex % #FILTER_MODES) + 1
-    currentTypeFilter = FILTER_MODES[currentFilterIndex]
-    TypeFilterBtn.Text = "F: " .. currentTypeFilter
-    applyLogFilters()
+Ext.TypeFilterBtn.MouseButton1Click:Connect(function()
+    Ext.currentFilterIndex = (Ext.currentFilterIndex % #Ext.FILTER_MODES) + 1
+    Ext.currentTypeFilter = Ext.FILTER_MODES[Ext.currentFilterIndex]
+    Ext.TypeFilterBtn.Text = "F: " .. currentTypeFilter
+    Ext.applyLogFilters()
 end)
 
-GroupToggleBtn.Text = configs.groupremotes and "GRP:ON" or "GRP:OFF"
-GroupToggleBtn.TextColor3 = configs.groupremotes and Color3.fromRGB(120, 235, 160) or Color3.fromRGB(220, 140, 140)
-GroupToggleBtn.MouseButton1Click:Connect(function()
+Ext.GroupToggleBtn.Text = configs.groupremotes and "GRP:ON" or "GRP:OFF"
+Ext.GroupToggleBtn.TextColor3 = configs.groupremotes and Color3.fromRGB(120, 235, 160) or Color3.fromRGB(220, 140, 140)
+Ext.GroupToggleBtn.MouseButton1Click:Connect(function()
     configs.groupremotes = not configs.groupremotes
-    GroupToggleBtn.Text = configs.groupremotes and "GRP:ON" or "GRP:OFF"
-    GroupToggleBtn.TextColor3 = configs.groupremotes and Color3.fromRGB(120, 235, 160) or Color3.fromRGB(220, 140, 140)
+    Ext.GroupToggleBtn.Text = configs.groupremotes and "GRP:ON" or "GRP:OFF"
+    Ext.GroupToggleBtn.TextColor3 = configs.groupremotes and Color3.fromRGB(120, 235, 160) or Color3.fromRGB(220, 140, 140)
     TextLabel.Text = ("[%s] Remote Grouping"):format(configs.groupremotes and "ENABLED" or "DISABLED")
 end)
 
-local function selectHistoryStep(delta)
+function Ext.selectHistoryStep(delta)
     if not selected or not selected.History or #selected.History <= 1 then
         TextLabel.Text = "No additional history entries for this remote."
         return
@@ -3446,7 +3448,7 @@ local function selectHistoryStep(delta)
     selected.SpoofedArgs = entry.SpoofedArgs
     selected.FromExecutor = entry.FromExecutor
     selected.Method = entry.Method
-    selected.GenScript = string.format("-- [GROUPED] Call %d/%d (total hits: %s)\n", nextIdx, count, formatCallCount(selected.CallCount or count)) .. genScript(selected.Remote, selected.args, selected)
+    selected.GenScript = string.format("-- [GROUPED] Call %d/%d (total hits: %s)\n", nextIdx, count, Ext.formatCallCount(selected.CallCount or count)) .. genScript(selected.Remote, selected.args, selected)
     codebox:setRaw(selected.GenScript)
     TextLabel.Text = string.format("Viewing call %d / %d", nextIdx, count)
 end
@@ -3454,13 +3456,13 @@ end
 newButton("Prev Call", function()
     return "View previous call in grouped remote history (H1)"
 end, function()
-    selectHistoryStep(-1)
+    Ext.selectHistoryStep(-1)
 end)
 
 newButton("Next Call", function()
     return "View next call in grouped remote history (H1)"
 end, function()
-    selectHistoryStep(1)
+    Ext.selectHistoryStep(1)
 end)
 
 newButton("Repeat Call", function()
@@ -3476,14 +3478,14 @@ end, function()
     local ok, err = pcall(function()
         if r:IsA("RemoteEvent") then
             originalEvent(r, unpack(a, 1, n))
-        elseif r:IsA("UnreliableRemoteEvent") and originalUnreliableEvent then
-            originalUnreliableEvent(r, unpack(a, 1, n))
+        elseif r:IsA("UnreliableRemoteEvent") and Ext.originalUnreliableEvent then
+            Ext.originalUnreliableEvent(r, unpack(a, 1, n))
         elseif r:IsA("RemoteFunction") then
             originalFunction(r, unpack(a, 1, n))
         elseif r:IsA("BindableEvent") then
-            originalBindableEvent(r, unpack(a, 1, n))
+            Ext.originalBindableEvent(r, unpack(a, 1, n))
         elseif r:IsA("BindableFunction") then
-            originalBindableFunction(r, unpack(a, 1, n))
+            Ext.originalBindableFunction(r, unpack(a, 1, n))
         else
             error("Unsupported instance class: " .. tostring(r.ClassName))
         end
@@ -3508,7 +3510,7 @@ newButton("Caller Path", function()
     return "Copy calling LocalScript / ModuleScript path to clipboard (H8)"
 end, function()
     if selected and selected.Source and typeof(selected.Source) == "Instance" then
-        local pathStr = safeInstancePath(selected.Source)
+        local pathStr = Ext.safeInstancePath(selected.Source)
         setclipboard(pathStr)
         TextLabel.Text = "Copied caller path: " .. selected.Source.Name
     else
@@ -3532,9 +3534,9 @@ newButton("State Watch", function()
 end, function()
     configs.statewatcher = not configs.statewatcher
     if configs.statewatcher and toggle then
-        enableDefaultStateWatcher()
+        Ext.enableDefaultStateWatcher()
     else
-        disableStateWatcher()
+        Ext.disableStateWatcher()
     end
     TextLabel.Text = string.format("[%s] Server-State Watcher (Attributes & ValueBase)", configs.statewatcher and "ENABLED" or "DISABLED")
 end)
@@ -3543,7 +3545,7 @@ newButton("Copy Path", function()
     return "Copy only the Unicode-safe instance path of selected remote to clipboard"
 end, function()
     if selected and selected.Remote then
-        local pathStr = safeInstancePath(selected.Remote)
+        local pathStr = Ext.safeInstancePath(selected.Remote)
         setclipboard(pathStr)
         TextLabel.Text = "Copied path: " .. selected.Name
     else
@@ -3611,8 +3613,8 @@ end, function()
         ""
     }
     for idx, log in next, logs do
-        local pathStr = log.Remote and safeInstancePath(log.Remote) or "nil"
-        local callerStr = log.Source and safeInstancePath(log.Source) or "nil"
+        local pathStr = log.Remote and Ext.safeInstancePath(log.Remote) or "nil"
+        local callerStr = log.Source and Ext.safeInstancePath(log.Source) or "nil"
         local argPreview = ""
         pcall(function()
             if log.args and ((log.args.n or #log.args) > 0) then
@@ -3663,12 +3665,12 @@ do
     local dragStartPos = nil
     local floatStartPos = nil
 
-    FloatToggleBtn.InputBegan:Connect(function(input)
+    Ext.FloatToggleBtn.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             draggingFloat = true
             dragMoved = false
             dragStartPos = input.Position
-            floatStartPos = FloatToggleBtn.Position
+            floatStartPos = Ext.FloatToggleBtn.Position
         end
     end)
 
@@ -3683,7 +3685,7 @@ do
                 local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(800, 600)
                 local nx = math.clamp(floatStartPos.X.Offset + delta.X + (floatStartPos.X.Scale * vp.X), 6, vp.X - 54)
                 local ny = math.clamp(floatStartPos.Y.Offset + delta.Y + (floatStartPos.Y.Scale * vp.Y), 36, vp.Y - 54)
-                FloatToggleBtn.Position = UDim2.fromOffset(nx, ny)
+                Ext.FloatToggleBtn.Position = UDim2.fromOffset(nx, ny)
             end
         end
     end)
@@ -3693,7 +3695,7 @@ do
             draggingFloat = false
             if not dragMoved then
                 Background.Visible = not Background.Visible
-                FloatDot.BackgroundColor3 = Background.Visible and Color3.fromRGB(52, 211, 153) or Color3.fromRGB(251, 191, 36)
+                Ext.FloatDot.BackgroundColor3 = Background.Visible and Color3.fromRGB(52, 211, 153) or Color3.fromRGB(251, 191, 36)
             end
         end
     end)
@@ -3713,7 +3715,7 @@ end
 connections["SIMPLESPY_HOTKEY"] = UserInputService.InputBegan:Connect(function(input, gameProcessed)
     if not gameProcessed and input.KeyCode == Enum.KeyCode.RightShift then
         Background.Visible = not Background.Visible
-        FloatDot.BackgroundColor3 = Background.Visible and Color3.fromRGB(52, 211, 153) or Color3.fromRGB(251, 191, 36)
+        Ext.FloatDot.BackgroundColor3 = Background.Visible and Color3.fromRGB(52, 211, 153) or Color3.fromRGB(251, 191, 36)
     end
 end)
 
