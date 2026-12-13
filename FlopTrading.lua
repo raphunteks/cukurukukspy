@@ -1,5 +1,5 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v7.7 — FLOP X KOIN MICIN REBIRTH 10 + AUTO-TRADE V2 PROFIT CALIBRATION + BLUE-CYAN LIGHT/DARK)
+--  FlopTradingAI_Standalone.lua (v7.8 — V2 FAIR-VALUE ANCHOR + AKUN.TK SYNC + NET PNL 0.3% + CHART CALIBRATION + FLOP X MICIN)
 --  Modern Website-Style 12-Tab + Sub-Tab Terminal (Blue-Cyan Soft Dark & Soft Light + Font Selector)
 --  + 12 Tab Lengkap & 100% Sinkron Dump Resmi:
 --    FLOP (Pasar/Auto-Trade/Dompet) | NGAMEN | BADUT | SEMIR | AMPLOP | KARIER | MISI | RONGSOK
@@ -1923,6 +1923,7 @@ function F.getPasar2Context(id, jam)
 	local blockReason = nil
 	local notes = {}
 	local agendaNote, agendaRem, agendaF = nil, nil, nil
+	local luncurTick, luncurRecent = nil, false
 	local suaV, suaNama = 3, "Normal"
 
 	-- 1. Suasana Pasar & Kondisi Dunia (RS.FlopSuasana)
@@ -2003,9 +2004,14 @@ function F.getPasar2Context(id, jam)
 						blockReason = blockReason or ("Baru Ambil Untung besar (%.1f%%, %dm lalu)"):format(p, age)
 					end
 					table.insert(notes, ("Ambil Untung %.1f%% (%dm)"):format(p, age))
-				elseif j == "luncur" and age <= 15 then
-					blockReason = blockReason or "Baru Diluncurkan Ulang (tunggu stabil)"
-					table.insert(notes, "Baru Luncur Ulang")
+				elseif j == "luncur" then
+					local kTick = tonumber(k.n) or 0
+					if not luncurTick or kTick > luncurTick then luncurTick = kTick end
+					if age <= 120 then luncurRecent = true end
+					if age <= 15 then
+						blockReason = blockReason or "Baru Diluncurkan Ulang (tunggu stabil)"
+						table.insert(notes, "Baru Luncur Ulang")
+					end
 				elseif (j == "berita" or j == "agenda_hasil") and age <= 25 then
 					bias += math.clamp(p / 12, -0.35, 0.35)
 					table.insert(notes, ("%s %+.1f%% (%dm)"):format(j == "agenda_hasil" and "Hasil Agenda" or "Berita", p, age))
@@ -2044,6 +2050,7 @@ function F.getPasar2Context(id, jam)
 		bonusScore = bonusScore,
 		blockReason = blockReason,
 		agendaNote = agendaNote, agendaRem = agendaRem, agendaF = agendaF,
+		luncurTick = luncurTick, luncurRecent = luncurRecent,
 		summary = ("Suasana: %s%s"):format(suaNama, #notes > 0 and (" • " .. table.concat(notes, " | ", 1, math.min(2, #notes))) or ""),
 	}
 end
@@ -2229,11 +2236,21 @@ function F.extractFeatures(id, hist, endIdx, jam, mem)
 	local f_pat = (((upC + 1) / (upC + dnC + 2)) * 2) - 1
 
 	local f_news, newsTxt = F.getRecentNews(id, jam)
-	local hi12, lo12 = -math.huge, math.huge
+	local hi12, lo12, sum12, cnt12 = -math.huge, math.huge, 0, 0
 	for i = 1, endIdx do
-		if hist[i] > hi12 then hi12 = hist[i] end
-		if hist[i] < lo12 then lo12 = hist[i] end
+		local v = hist[i]
+		if v > hi12 then hi12 = v end
+		if v < lo12 then lo12 = v end
+		sum12 += v
+		cnt12 += 1
 	end
+	local mean12 = cnt12 > 0 and (sum12 / cnt12) or price
+	local var12 = 0
+	for i = 1, endIdx do
+		local d = hist[i] - mean12
+		var12 += d * d
+	end
+	local std12 = cnt12 > 1 and math.sqrt(var12 / cnt12) or (price * 0.002)
 	local lo3 = price
 	for i = math.max(1, endIdx - 3), endIdx do
 		if hist[i] < lo3 then lo3 = hist[i] end
@@ -2251,13 +2268,14 @@ function F.extractFeatures(id, hist, endIdx, jam, mem)
 
 	-- Anti-Falling-Knife & Deteksi Titik Terendah (Pivot Low siap mantul meroket!)
 	local isFallingKnife = (chg1t < -1.8 and accel < -0.3) or (chg1t < -3.0)
-	local diskonPct = dasar > 0 and ((1 - price / dasar) * 100) or 0
+	local diskonV1Pct = dasar > 0 and ((1 - price / dasar) * 100) or 0
+	local diskonPct = diskonV1Pct
 	local isBottomRebound = (not isFallingKnife)
 		and (rangePos <= 0.28 or diskonPct >= 8.0)
 		and (diskonPct >= 4.5 or zScore <= -1.0 or (newsTxt and newsTxt:sub(1, 1) == "-"))
 		and (accel > 0 or chg1t >= -0.45 or rsi10 <= 38 or price > lo3 * 1.001)
 
-	-- Quant Telemetry v7.2 (Kalibrasi Nyata PasarMesin2 + Pasar2!)
+	-- Quant Telemetry v7.8 (Kalibrasi Nyata PasarMesin2 + Pasar2: jangkar Mean 49-tick V2, bukan dasar V1!)
 	local qSrc = (endIdx == #hist) and (F.getChartHist(id) or hist) or hist
 	local qs = F.computeQuantStats(qSrc, (endIdx == #hist) and #qSrc or endIdx, vol)
 	local chg5t = (#qSrc > 5 and qSrc[#qSrc - 5] > 0) and ((price / qSrc[#qSrc - 5] - 1) * 100) or chg3t
@@ -2265,6 +2283,15 @@ function F.extractFeatures(id, hist, endIdx, jam, mem)
 	local isV2 = ((jam or ST.currentJam or 0) > 84239) or (ST.suasanaData ~= nil) or (#ST.kabarList > 0) or (qs.realVol > 0 and qs.realVol < vol * 0.35)
 	local p2 = (endIdx == #hist) and F.getPasar2Context(id, jam) or { suaV = 3, suaNama = "Normal", bias = 0, bonusScore = 0, summary = "Suasana: Normal" }
 	local effVol = isV2 and math.max(qs.realVol, 0.00045) or math.max(qs.realVol, vol)
+	local fairAnchor = isV2 and mean12 or dasar
+	if isV2 then
+		-- Di Pasar V2, zScore/diskon/expectedEdge mengacu pada rolling mean 49 tick (bukan dasar V1 yg bisa meleset >70%!)
+		zScore = (price - mean12) / math.max(std12, price * 0.002, 1e-6)
+		f_ou = math.clamp(-zScore / 2.2, -1, 1)
+		diskonPct = mean12 > 0 and ((1 - price / mean12) * 100) or 0
+		local toMeanPct = price > 0 and ((mean12 / price - 1) * 100) or 0
+		expectedEdge = math.max(toMeanPct * 0.75, 0) + (effVol * 100 * math.max(0, -zScore) * 0.85)
+	end
 
 	-- Deteksi Pantulan 12J nyata (tidak lagi tertipu diskon palsu dari dasar V1!)
 	local isChartLowBounce = (not isFallingKnife)
@@ -2293,7 +2320,9 @@ function F.extractFeatures(id, hist, endIdx, jam, mem)
 	if isV2 then
 		effVol = math.max(qs.realVol * 0.65 + modelVolV2 * 0.35, 0.00045)
 	end
-	local ouV2PerTick = isV2 and (-(tarik / 60) * xLog) or 0
+	-- v7.8: Tarikan mean-reversion V2 memakai log(price / mean12), BUKAN dasar V1!
+	local xLogV2 = math.log(math.max(1e-6, price) / math.max(1e-6, mean12))
+	local ouV2PerTick = isV2 and (-(tarik / 60) * xLogV2) or 0
 	local trendActive = (qs.acf1 > 0.04) or (math.abs(chg5t) >= trendTh * 0.55) or (math.abs(chg1t) >= effVol * 100 * 0.85)
 	local localSlope = trendActive
 		and math.clamp(qs.avgRet5 * 0.55 + (chg1t / 100) * 0.25, -effVol * 1.05, effVol * 1.05) or 0
@@ -2359,9 +2388,9 @@ function F.extractFeatures(id, hist, endIdx, jam, mem)
 
 	return {
 		vec = { f_ou, f_mom, f_rsi, f_pat, f_news, 1.0 },
-		price = price, dasar = dasar, vol = vol, tarik = tarik, zScore = zScore, rsi = rsi10, ema3 = ema3, ema10 = ema10,
+		price = price, dasar = dasar, mean12 = mean12, fairAnchor = fairAnchor, vol = vol, tarik = tarik, zScore = zScore, rsi = rsi10, ema3 = ema3, ema10 = ema10,
 		patKey = patKey, hi12 = hi12, lo12 = lo12, lo3 = lo3, rangePos = rangePos,
-		newsText = newsTxt, expectedEdge = expectedEdge, diskonPct = diskonPct,
+		newsText = newsTxt, expectedEdge = expectedEdge, diskonPct = diskonPct, diskonV1Pct = diskonV1Pct,
 		chg12h = (hist[1] and hist[1] > 0) and ((price / hist[1] - 1) * 100) or 0,
 		chg1t = chg1t, chg3t = chg3t, chg5t = chg5t, accel = accel,
 		isFallingKnife = isFallingKnife, isBottomRebound = isBottomRebound, isChartLowBounce = isChartLowBounce,
@@ -2491,11 +2520,11 @@ function F.evaluateAll(isNewTick)
 			local bottomBonus = ft.isBottomRebound and 16 or (ft.isFallingKnife and -20 or 0)
 			local score = conf + riskBonus + bottomBonus + math.max(0, -ft.zScore * 14) + math.clamp((ft.forecast5m or 0) * 3.5, -10, 22) + math.min(20, ft.expectedEdge * 1.2)
 			ST.analysisById[a.id] = {
-				id = a.id, nama = a.nama, jenis = a.jenis, sifat = a.sifat, dasar = ft.dasar, vol = ft.vol, tarik = ft.tarik,
+				id = a.id, nama = a.nama, jenis = a.jenis, sifat = a.sifat, dasar = ft.dasar, mean12 = ft.mean12, fairAnchor = ft.fairAnchor, vol = ft.vol, tarik = ft.tarik,
 				price = curP, chg12h = ft.chg12h, chg1t = ft.chg1t, chg3t = ft.chg3t, chg5t = ft.chg5t, accel = ft.accel,
 				hi12 = ft.hi12, lo12 = ft.lo12, lo3 = ft.lo3, rangePos = ft.rangePos,
 				ema3 = ft.ema3, ema10 = ft.ema10,
-				diskonPct = ft.diskonPct, zScore = ft.zScore, rsi = ft.rsi, newsText = ft.newsText,
+				diskonPct = ft.diskonPct, diskonV1Pct = ft.diskonV1Pct, zScore = ft.zScore, rsi = ft.rsi, newsText = ft.newsText,
 				expectedEdge = ft.expectedEdge, score = score,
 				isFallingKnife = ft.isFallingKnife, isBottomRebound = ft.isBottomRebound, isChartLowBounce = ft.isChartLowBounce,
 				forecast1m = ft.forecast1m, forecast3m = ft.forecast3m, forecast5m = ft.forecast5m, forecast10m = ft.forecast10m,
@@ -2506,7 +2535,7 @@ function F.evaluateAll(isNewTick)
 				regime = ft.regime, signalQuality = ft.signalQuality, qs = ft.qs, pasar2 = ft.pasar2, isV2 = ft.isV2,
 				entryRp = ft.entryRp, tpRp = ft.tpRp, forecastTag = ft.forecastTag,
 				direction = dir, action = act, confidence = conf, winrate = wr,
-				humanReason = F.makeHumanReason(a, curP, ft.dasar, ft.zScore, ft.rsi, ft.chg1t, act, ft.newsText),
+				humanReason = F.makeHumanReason(a, curP, ft.fairAnchor or ft.dasar, ft.zScore, ft.rsi, ft.chg1t, act, ft.newsText),
 			}
 		end
 	end
@@ -3368,7 +3397,9 @@ function F.computePhysicsVerdict(id, acc, kpi)
 	local p2 = qI.pasar2 or F.getPasar2Context(id, ST.currentJam)
 	local suasana = p2.suaNama or (span12Pct < 1.0 and "Lesu" or (span12Pct < 3.0 and "Normal" or "Ramai"))
 	local hasBadNews = (qI.newsText and qI.newsText:sub(1, 1) == "-")
-	local luncurRisk = (disk >= 40.0) and ((qI.chg12h or 0) < -0.5 or p2.bias < -0.15 or p2.suaV <= 2)
+	-- v7.8: Deteksi bahaya luncur V2 dari FlopKabar (j=="luncur") atau crash 12j ekstrem (<= -18%), BUKAN dari jarak dasar V1!
+	local luncurRisk = (p2.luncurRecent == true)
+		or ((qI.chg12h or 0) <= -18.0 and (p2.bias < -0.15 or p2.suaV == 1))
 
 	-- Ruang cuan bersih NYATA (V2): diukur dari grafik 12J nyata (hi12) & proyeksi V2 terkalibrasi (TIDAK lagi berhalusinasi balik ke dasar lama!)
 	local upside12hNet = (price > 0 and hi12 > price) and ((hi12 / price - 1) * 100 - rtFeePct) or -rtFeePct
@@ -3415,7 +3446,7 @@ function F.computePhysicsVerdict(id, acc, kpi)
 	if meta.jenis == "Valas" then
 		rejectWhy = "Valas (spread 2.5%, bukan target auto-trade)"
 	elseif luncurRisk then
-		rejectWhy = ("RAWAN LUNCUR ULANG (%.1f%% di bawah dasar + tren/katalis lemah) — DILARANG BELI!"):format(disk)
+		rejectWhy = ("RAWAN LUNCUR / CRASH EKSTREM (12j %+.1f%% • %s) — DILARANG BELI!"):format(qI.chg12h or 0, p2.luncurRecent and "kabar luncur" or "crash berat")
 	elseif p2.blockReason then
 		rejectWhy = "Blokir Pasar2: " .. p2.blockReason
 	elseif p2.suaV == 1 and rPos > 0.15 then
@@ -3616,7 +3647,7 @@ function F.evaluateAverageDown(acc, kpi)
 				local avgModal = modal / qty
 				local buyP, sellP = F.getBuySellPrice(id)
 				local curP = buyP or qI.price or F.getAssetPrice(id) or 0
-				local dasar = tonumber(meta.dasar) or 0
+				local dasar = (qI.isV2 and tonumber(qI.mean12)) or tonumber(meta.dasar) or 0
 
 				if avgModal > 0 and curP > 0 and curP < avgModal then
 					local dropFromAvgPct = (1 - curP / avgModal) * 100
@@ -3655,7 +3686,7 @@ function F.evaluateAverageDown(acc, kpi)
 					end
 
 					local p2d = qI.pasar2 or {}
-					local luncurDca = qI.isV2 and (qI.diskonPct or 0) >= 40.0 and ((qI.chg12h or 0) < -0.5 or (p2d.bias or 0) < -0.15 or (p2d.suaV or 3) <= 2)
+					local luncurDca = (p2d.luncurRecent == true) or ((qI.chg12h or 0) <= -18.0 and ((p2d.bias or 0) < -0.15 or (p2d.suaV or 3) == 1))
 					local dcaZoneOk = (not p2d.blockReason) and (not luncurDca) and (((qI.rangePos or 0.5) <= 0.55) or (dropFromAvgPct >= 25))
 					if triggerOk and readyBounce and dcaZoneOk and (cooled or fellAgain) then
 						-- Batas konsentrasi total per aset (termasuk modal lama!) agar tidak ALL-IN 1 koin nyangkut
@@ -3744,7 +3775,12 @@ function F.runAutoTrade(isManualTrigger)
 
 					ST.peakPnlById[id] = math.max(ST.peakPnlById[id] or pnlPct, pnlPct)
 					ST.peakRpById[id]  = math.max(ST.peakRpById[id] or pnlRp, pnlRp)
-					if not ST.entryTickById[id] then ST.entryTickById[id] = ST.currentJam end
+					local srvTk = (acc.tk and tonumber(acc.tk[id])) or nil
+					if srvTk and srvTk > 0 then
+						ST.entryTickById[id] = srvTk
+					elseif not ST.entryTickById[id] then
+						ST.entryTickById[id] = ST.currentJam
+					end
 					local heldTicks = math.max(0, ST.currentJam - ST.entryTickById[id])
 
 					local useRpMode = (C.minProfitRp or 0) > 0
@@ -3753,7 +3789,7 @@ function F.runAutoTrade(isManualTrigger)
 					local inProfitZone = (useRpMode and pnlRp >= C.minProfitRp) or (pnlPct >= tpPctTarget)
 					local hitMaxRp = useRpMode and (C.maxProfitRp or 0) > 0 and (pnlRp >= C.maxProfitRp)
 					local qI = ST.analysisById[id]
-					local curDasar = (meta and tonumber(meta.dasar)) or 0
+					local curDasar = (qI and qI.isV2 and tonumber(qI.mean12)) or (meta and tonumber(meta.dasar)) or 0
 					local curPrice = (qI and qI.price) or sellP or 0
 
 					-- Auto-Trade v5.8: 100% Pure FLOP Physics (0 HTTP lag, AI 9Router dinonaktifkan dari Auto-Trade!)
@@ -8334,8 +8370,9 @@ function F.drawChart(id, hist)
 	local loView, hiView = lo12, hi12
 	local function expandView(val)
 		if type(val) ~= "number" or val <= 0 then return end
-		local minAllow = lo12 - span12 * 0.65
-		local maxAllow = hi12 + span12 * 0.65
+		-- v7.8: Batasi ekspansi Y ke ±35% span12 agar kurva 49 titik asli tetap tajam & tidak gepeng!
+		local minAllow = lo12 - span12 * 0.35
+		local maxAllow = hi12 + span12 * 0.35
 		local cv = math.clamp(val, minAllow, maxAllow)
 		if cv < loView then loView = cv end
 		if cv > hiView then hiView = cv end
@@ -8369,7 +8406,9 @@ function F.drawChart(id, hist)
 			table.insert(legParts, (isAbove and "▲" or "▼") .. label .. ":" .. F.formatRp(val))
 		end
 	end
-	drawRefLine(meta.dasar, "Biru(Normal)", T.Cyan, 0.45)
+	local refVal = (info and info.isV2 and info.mean12) or meta.dasar
+	local refLbl = (info and info.isV2 and info.mean12) and "Biru(Mean 48m)" or "Biru(Normal)"
+	drawRefLine(refVal, refLbl, T.Cyan, 0.45)
 	drawRefLine(avgM, "Kuning(Modal)", T.Amber, 0.25)
 
 	-- Sumbu X PROPORSIONAL 100% sesuai FlopApp (1 titik = 15 mnt game = 1 mnt asli):
@@ -8451,7 +8490,11 @@ function F.refreshDetail()
 	local info = ST.analysisById[ST.selectedAsset]
 	if not info then return end
 	UI.detTitle.Text = ("%s — %s (%s)"):format(info.id, info.nama, info.jenis)
-	UI.detPrice.Text = ("%s  |  12 Jam: %+.2f%%  |  %s"):format(F.formatRp(info.price), info.chg12h, info.diskonPct >= 1 and ("Diskon " .. string.format("%.1f%%", info.diskonPct)) or ("Di atas normal +" .. string.format("%.1f%%", math.abs(info.diskonPct))))
+	local refTag = info.isV2 and "mean 48m" or "normal"
+	local diskTxt = (info.diskonPct >= 0.05) and ("Diskon " .. string.format("%.2f%%", info.diskonPct) .. " dr " .. refTag)
+		or ((info.diskonPct <= -0.05) and ("Di atas " .. refTag .. " +" .. string.format("%.2f%%", math.abs(info.diskonPct)))
+		or ("Dekat " .. refTag))
+	UI.detPrice.Text = ("%s  |  12 Jam: %+.2f%%  |  %s"):format(F.formatRp(info.price), info.chg12h, diskTxt)
 	UI.detPrice.TextColor3 = info.chg12h > 0.005 and T.Green or (info.chg12h < -0.005 and T.Red or T.Muted)
 	UI.detRiskPill.Text = info.sifat == "liar" and "HIGH RISK" or (info.sifat == "sedang" and "MEDIUM RISK" or "LOW RISK")
 	UI.detRiskPill.TextColor3 = info.sifat == "liar" and T.Red or (info.sifat == "sedang" and T.Amber or T.Green)
@@ -8462,12 +8505,14 @@ function F.refreshDetail()
 	local owned = (acc and acc.aset and tonumber(acc.aset[ST.selectedAsset])) or 0
 	if owned > 0 then
 		local _, sellP = F.getBuySellPrice(ST.selectedAsset)
-		local val = owned * (sellP or 0)
+		local fee = F.getFeeRate()
+		local val = owned * (sellP or 0) * (1 - fee)
 		local modal = (acc and acc.modal and tonumber(acc.modal[ST.selectedAsset])) or val
 		local avgM = modal / owned
+		local bepSell = avgM / math.max(0.01, 1 - fee)
 		local pnl = val - modal
 		local pct = modal > 0 and (pnl / modal * 100) or 0
-		UI.posLbl.Text = ("Punya: %s %s (Avg %s) | Nilai: %s | %s (%+.1f%%)"):format(F.formatQty(owned), ST.selectedAsset, F.formatRp(avgM), F.maskOr(F.formatRp(val)), pnl >= 0 and ("+" .. F.maskOr(F.formatRp(pnl))) or F.maskOr(F.formatRp(pnl)), pct)
+		UI.posLbl.Text = ("Punya: %s %s (Avg %s | BEP %s) | Net: %s | %s (%+.1f%%)"):format(F.formatQty(owned), ST.selectedAsset, F.formatRp(avgM), F.formatRp(bepSell), F.maskOr(F.formatRp(val)), pnl >= 0 and ("+" .. F.maskOr(F.formatRp(pnl))) or F.maskOr(F.formatRp(pnl)), pct)
 		UI.posLbl.TextColor3 = pnl >= 0 and T.Green or T.Red
 	else
 		UI.posLbl.Text = "Belum punya " .. ST.selectedAsset .. " • Saldo siap beli: " .. F.maskOr(F.formatRp(acc and acc.saldo or 0))
@@ -8546,7 +8591,7 @@ function F.refreshWalletAndHistory(kpi)
 				if qty > 0 then
 					count += 1
 					local _, sp = F.getBuySellPrice(id)
-					local val = qty * (sp or 0)
+					local val = qty * (sp or 0) * (1 - F.getFeeRate())
 					local modal = (acc.modal and tonumber(acc.modal[id])) or val
 					local pnl = val - modal
 					local pct = modal > 0 and (pnl / modal * 100) or 0
