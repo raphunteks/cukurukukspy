@@ -18,6 +18,7 @@ local realconfigs = {
     statewatcher = false,
     groupremotes = true,
     websync = true,
+    showdecompileui = false,
     weburl = "",
     supersecretdevtoggle = false
 }
@@ -2853,15 +2854,32 @@ newButton(
     end
 )
 
--- Executes the contents of the codebox through loadstring (supports edited code, all Remote/Bindable classes, & spoof templates)
+-- Executes the contents of the codebox through loadstring (handles Highlight async truncation, [IN] guard, & full error feedback)
 newButton("Run Code",
     function() return "Click to execute the current CodeBox Luau script via loadstring" end,
     function()
-        local sourceCode = codebox and codebox:getString() or ""
-        if type(sourceCode) ~= "string" or #sourceCode:gsub("%s+", "") == 0 then
-            TextLabel.Text = "CodeBox is empty!"
+        local boxCode = codebox and codebox:getString() or ""
+        -- Prefer full uncorrupted GenScript when viewing an unedited remote log (avoids Highlight:setRaw async truncation / UTF-8 sub(1,1) corruption)
+        local sourceCode = boxCode
+        if selected and selected.GenScript and type(selected.GenScript) == "string" then
+            local trimmedBox = boxCode:gsub("%s+$", "")
+            local trimmedGen = selected.GenScript:gsub("%s+$", "")
+            if #trimmedBox == 0 or trimmedGen:sub(1, math.min(80, #trimmedBox)) == trimmedBox:sub(1, math.min(80, #trimmedBox)) then
+                sourceCode = selected.GenScript
+            end
+        end
+
+        -- Strip comments & whitespace to detect comment-only code (e.g. [IN] Incoming logs or Decompile web-only summary)
+        local stripped = sourceCode:gsub("%-%-%[%[.-%]%]", ""):gsub("%-%-[^\n]*", ""):gsub("%s+", "")
+        if #stripped == 0 then
+            if selected and selected.Direction == "IN" then
+                TextLabel.Text = "Incoming [IN] log is Server -> Client (cannot fire to server)"
+            else
+                TextLabel.Text = "Nothing executable in CodeBox (comments only or empty)"
+            end
             return
         end
+
         TextLabel.Text = "Executing..."
         local fn, compileErr = loadstring(sourceCode)
         if not fn then
@@ -3126,17 +3144,20 @@ function Ext.sendToWebDashboard(payload)
     if not reqFn then
         return false, "Executor missing HTTP request()"
     end
-    payload.mapName = payload.mapName or Ext.getMapName()
     payload.placeId = payload.placeId or game.PlaceId
     payload.timestamp = payload.timestamp or os.time()
     spawn(function()
+        payload.mapName = payload.mapName or Ext.getMapName()
         local headers = { ["Content-Type"] = "application/json" }
         local secret = getgenv and getgenv().SimpleSpyWebSecret
         if type(secret) == "string" and #secret > 0 then
             headers["x-api-key"] = secret
         end
         local okBody, body = pcall(jsone, payload)
-        if not okBody then return end
+        if not okBody then
+            warn("[SimpleSpy WebSync] JSON encode failed:", body)
+            return
+        end
         local okReq, res = pcall(reqFn, {
             Url = baseUrl .. "/api/ingest",
             Method = "POST",
@@ -3146,7 +3167,10 @@ function Ext.sendToWebDashboard(payload)
         if okReq and res and (res.StatusCode == 200 or res.StatusCode == 201) then
             TextLabel.Text = "Synced to Web Dashboard!"
         else
-            TextLabel.Text = "Web Sync failed (check URL/server)"
+            local code = (type(res) == "table" and res.StatusCode) or "ERR"
+            local rBody = (type(res) == "table" and tostring(res.Body or "")) or tostring(res)
+            warn("[SimpleSpy WebSync] Failed (" .. tostring(code) .. "):", rBody)
+            TextLabel.Text = "Web Sync failed (" .. tostring(code) .. ")"
         end
     end)
     return true, "Queued"
@@ -3163,49 +3187,94 @@ function SimpleSpy:SendToWeb(payload)
     return Ext.sendToWebDashboard(payload)
 end
 
---- Attempts to decompile the source script (and auto-syncs to Web Dashboard if enabled)
+--- Attempts to decompile the source script in background (auto-syncs to Web FIRST to avoid Roblox UI freeze; Show Dec UI is OFF by default)
 newButton("Decompile",
     function()
-        return "Decompile source script (auto-syncs to Web Dashboard if Web Sync is enabled)"
+        return "Decompile source script -> auto-syncs realtime to Web Dashboard (Show Dec UI is OFF by default to prevent Roblox freeze)"
     end,function()
-        if decompile then
-            if selected and selected.Source then
-                local Source = selected.Source
-                if not DecompiledScripts[Source] then
-                    codebox:setRaw("--[[Decompiling]]")
-
-                    xpcall(function()
-                        local decompiledsource = decompile(Source):gsub("-- Decompiled with the Synapse X Luau decompiler.","")
-                        local Sourcev2s = Ext.safeInstancePath(Source)
-                        if decompiledsource:find("script") and Sourcev2s then
-                            DecompiledScripts[Source] = ("local script = %s\n%s"):format(Sourcev2s, decompiledsource)
-                        else
-                            DecompiledScripts[Source] = decompiledsource
-                        end
-                    end,function(err)
-                        return codebox:setRaw(("--[[\nAn error has occured\n%s\n]]"):format(err))
-                    end)
-                end
-                local resultSrc = DecompiledScripts[Source] or "--No Source Found"
-                codebox:setRaw(resultSrc)
-                TextLabel.Text = "Done!"
-                if configs.websync and #Ext.getWebBaseUrl() > 0 and DecompiledScripts[Source] then
-                    Ext.sendToWebDashboard({
-                        entryType = "decompile",
-                        title = Source.Name,
-                        path = Ext.safeInstancePath(Source),
-                        caller = selected.Remote and Ext.safeInstancePath(selected.Remote) or "",
-                        method = selected.Method or "Decompile",
-                        direction = selected.Direction or "OUT",
-                        code = resultSrc,
-                    })
-                end
-            else
-                TextLabel.Text = "Source not found!"
-            end
-        else
+        if not decompile then
             TextLabel.Text = "Missing function (decompile)"
+            return
         end
+        if not (selected and selected.Source) then
+            TextLabel.Text = "Source not found!"
+            return
+        end
+        local Source = selected.Source
+        local selRemote = selected.Remote
+        local selMethod = selected.Method or "Decompile"
+        local selDir = selected.Direction or "OUT"
+        TextLabel.Text = "Decompiling in background..."
+        spawn(function()
+            if not DecompiledScripts[Source] then
+                if configs.showdecompileui then
+                    codebox:setRaw("--[[Decompiling...]]")
+                end
+                local okDec, decErr = xpcall(function()
+                    local decompiledsource = decompile(Source):gsub("-- Decompiled with the Synapse X Luau decompiler.","")
+                    local Sourcev2s = Ext.safeInstancePath(Source)
+                    if decompiledsource:find("script") and Sourcev2s then
+                        DecompiledScripts[Source] = ("local script = %s\n%s"):format(Sourcev2s, decompiledsource)
+                    else
+                        DecompiledScripts[Source] = decompiledsource
+                    end
+                end, function(err)
+                    return tostring(err)
+                end)
+                if not okDec then
+                    codebox:setRaw(("--[[\nDecompile error:\n%s\n]]"):format(tostring(decErr)))
+                    TextLabel.Text = "Decompile failed!"
+                    return
+                end
+            end
+
+            local resultSrc = DecompiledScripts[Source]
+            if not resultSrc then
+                codebox:setRaw("-- No Source Found")
+                TextLabel.Text = "No source found!"
+                return
+            end
+
+            -- 1. IMMEDIATELY push to Web Dashboard FIRST (realtime, non-blocking, zero UI freeze)
+            local webUrl = Ext.getWebBaseUrl()
+            local synced = false
+            if configs.websync and #webUrl > 0 then
+                synced = Ext.sendToWebDashboard({
+                    entryType = "decompile",
+                    title = Source.Name,
+                    path = Ext.safeInstancePath(Source),
+                    caller = selRemote and Ext.safeInstancePath(selRemote) or "",
+                    method = selMethod,
+                    direction = selDir,
+                    code = resultSrc,
+                })
+            end
+
+            -- 2. Only render full script in Roblox CodeBox if Show Dec UI is explicitly ENABLED
+            if configs.showdecompileui then
+                codebox:setRaw(resultSrc)
+                TextLabel.Text = synced and "Decompiled + Syncing to Web!" or "Decompiled!"
+            else
+                local _, lineCount = resultSrc:gsub("\n", "\n")
+                lineCount = lineCount + 1
+                codebox:setRaw(table.concat({
+                    "-- [DECOMPILED -> WEB DASHBOARD MODE (Anti-Freeze)]",
+                    "-- Script : " .. tostring(Source.Name) .. " (" .. tostring(lineCount) .. " lines, " .. tostring(#resultSrc) .. " bytes)",
+                    "-- Path   : " .. Ext.safeInstancePath(Source),
+                    "-- Web    : " .. (synced and (webUrl .. " (sent!)") or "Set getgenv().SimpleSpyWebUrl to sync"),
+                    "-- Tip    : Enable 'Show Dec UI' button if you also want to render inside Roblox."
+                }, "\n"))
+                TextLabel.Text = synced and "Sent Decompile to Web (UI OFF)!" or "Decompiled (Enable Show Dec UI or set Web URL)"
+            end
+        end)
+    end
+)
+
+newButton("Show Dec UI",
+    function() return string.format("[%s] Render decompiled script inside Roblox CodeBox (DEFAULT OFF to avoid freeze; Web Sync still runs)", configs.showdecompileui and "ENABLED" or "DISABLED") end,
+    function()
+        configs.showdecompileui = not configs.showdecompileui
+        TextLabel.Text = string.format("[%s] Show Decompile in Roblox UI", configs.showdecompileui and "ENABLED" or "DISABLED")
     end
 )
 

@@ -12,7 +12,7 @@ export const IngestPayloadSchema = z.object({
   caller: z.string().max(500).default(""),
   method: z.string().max(80).default(""),
   direction: z.string().max(24).default("OUT"),
-  code: z.string().min(1).max(500_000),
+  code: z.string().min(1).max(2_000_000),
   returnValue: z.string().max(50_000).optional(),
   timestamp: z.number().optional(),
 });
