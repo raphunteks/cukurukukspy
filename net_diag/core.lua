@@ -243,6 +243,8 @@ local LogList = Create("ScrollingFrame",{Parent = LeftPanel,Active = true,Backgr
 local UIListLayout = Create("UIListLayout",{Parent = LogList,HorizontalAlignment = Enum.HorizontalAlignment.Center,SortOrder = Enum.SortOrder.LayoutOrder})
 local RightPanel = Create("Frame",{Parent = Background,BackgroundColor3 = Color3.fromRGB(37, 36, 38),BorderSizePixel = 0,ClipsDescendants = true,Position = UDim2.new(0, 131, 0, 19),Size = UDim2.new(0, 319, 0, 261)})
 local CodeBox = Create("Frame",{Parent = RightPanel,BackgroundColor3 = Color3.new(0.0823529, 0.0745098, 0.0784314),BorderSizePixel = 0,ClipsDescendants = true,Size = UDim2.new(0, 319, 0, 125)})
+Ext.StatusToast = Create("TextLabel",{Parent = RightPanel,Name = "StatusToast",BackgroundColor3 = Color3.fromRGB(16, 46, 38),BackgroundTransparency = 0.08,BorderSizePixel = 0,Position = UDim2.new(0, 4, 0, 4),Size = UDim2.new(1, -8, 0, 22),ZIndex = 25,Visible = false,Font = Enum.Font.SourceSansBold,Text = "",TextColor3 = Color3.fromRGB(110, 245, 200),TextSize = 13,TextTruncate = Enum.TextTruncate.AtEnd})
+Create("UICorner",{Parent = Ext.StatusToast,CornerRadius = UDim.new(0, 4)})
 local ScrollingFrame = Create("ScrollingFrame",{Parent = RightPanel,Active = true,BackgroundColor3 = Color3.new(1, 1, 1),BackgroundTransparency = 1,ClipsDescendants = true,Position = UDim2.new(0, 0, 0.5, 0),Size = UDim2.new(1, 0, 0.5, -9),CanvasSize = UDim2.new(0, 0, 0, 0),ScrollBarThickness = 5,ScrollingDirection = Enum.ScrollingDirection.Y})
 
 -- Draggable circular floating minimize/restore button on the right side (Mouse + Touch)
@@ -1207,7 +1209,7 @@ function newRemote(logType, data)
                 log.GenScript = "-- THIS REMOTE WAS PREVENTED FROM FIRING TO THE SERVER BY SIMPLESPY\n\n" .. log.GenScript
             end
             if log.CallCount and log.CallCount > 1 then
-                log.GenScript = string.format("-- [GROUPED] Call %d/%d (total hits: %s) — use Prev/Next Call to inspect history\n", log.HistoryIndex or 1, #(log.History or {}), Ext.formatCallCount(log.CallCount)) .. log.GenScript
+                log.GenScript = string.format("-- [GROUPED] Call %d/%d (total hits: %s) - use Prev/Next Call to inspect history\n", log.HistoryIndex or 1, #(log.History or {}), Ext.formatCallCount(log.CallCount)) .. log.GenScript
             end
         end
         if selected == log and RemoteTemplate then
@@ -2745,6 +2747,29 @@ if not getgenv().SimpleSpyExecuted then
             ErrorPrompt("Simple Spy V3 will not function to it's fullest capablity due to your executor not supporting hookmetamethod.",true)
         end
         codebox = Highlight.new(CodeBox)
+        Ext.lastRawCode = ""
+        Ext.toastSeq = 0
+        function Ext.showToast(msg, isError)
+            Ext.toastSeq = (Ext.toastSeq or 0) + 1
+            local seq = Ext.toastSeq
+            TextLabel.Text = tostring(msg)
+            if Ext.StatusToast then
+                Ext.StatusToast.Text = " " .. tostring(msg)
+                Ext.StatusToast.BackgroundColor3 = isError and Color3.fromRGB(68, 22, 26) or Color3.fromRGB(16, 46, 38)
+                Ext.StatusToast.TextColor3 = isError and Color3.fromRGB(255, 145, 145) or Color3.fromRGB(110, 245, 200)
+                Ext.StatusToast.Visible = true
+                delay(2.5, function()
+                    if Ext.toastSeq == seq and Ext.StatusToast then
+                        Ext.StatusToast.Visible = false
+                    end
+                end)
+            end
+        end
+        local origSetRaw = codebox.setRaw
+        codebox.setRaw = function(self, raw)
+            Ext.lastRawCode = type(raw) == "string" and raw or ""
+            return origSetRaw(self, raw)
+        end
         logthread(spawn(function()
             local suc,err = pcall(game.HttpGet,game,"https://raw.githubusercontent.com/78n/SimpleSpy/main/UpdateLog.lua")
             codebox:setRaw((suc and err) or "")
@@ -2854,36 +2879,41 @@ newButton(
     end
 )
 
--- Executes the contents of the codebox through loadstring (handles Highlight async truncation, [IN] guard, & full error feedback)
+-- Executes the contents of the codebox through loadstring (uses exact uncorrupted source + visible toast + console log)
 newButton("Run Code",
     function() return "Click to execute the current CodeBox Luau script via loadstring" end,
     function()
         local boxCode = codebox and codebox:getString() or ""
-        -- Prefer full uncorrupted GenScript when viewing an unedited remote log (avoids Highlight:setRaw async truncation / UTF-8 sub(1,1) corruption)
-        local sourceCode = boxCode
-        if selected and selected.GenScript and type(selected.GenScript) == "string" then
-            local trimmedBox = boxCode:gsub("%s+$", "")
-            local trimmedGen = selected.GenScript:gsub("%s+$", "")
-            if #trimmedBox == 0 or trimmedGen:sub(1, math.min(80, #trimmedBox)) == trimmedBox:sub(1, math.min(80, #trimmedBox)) then
-                sourceCode = selected.GenScript
+        local rawCode = (type(Ext.lastRawCode) == "string" and #Ext.lastRawCode > 0) and Ext.lastRawCode or ""
+        local sourceCode = rawCode
+        -- If user manually edited CodeBox and it compiles cleanly, prefer their edited text
+        if #boxCode > 0 and #rawCode > 0 and #boxCode ~= #rawCode and #boxCode ~= (#rawCode + 1) then
+            local editedFn = loadstring(boxCode)
+            if editedFn then
+                sourceCode = boxCode
             end
+        elseif #sourceCode == 0 then
+            sourceCode = boxCode
         end
 
         -- Strip comments & whitespace to detect comment-only code (e.g. [IN] Incoming logs or Decompile web-only summary)
         local stripped = sourceCode:gsub("%-%-%[%[.-%]%]", ""):gsub("%-%-[^\n]*", ""):gsub("%s+", "")
         if #stripped == 0 then
             if selected and selected.Direction == "IN" then
-                TextLabel.Text = "Incoming [IN] log is Server -> Client (cannot fire to server)"
+                Ext.showToast("Incoming [IN] log is Server->Client (cannot fire)", true)
             else
-                TextLabel.Text = "Nothing executable in CodeBox (comments only or empty)"
+                Ext.showToast("Nothing executable in CodeBox (comments only)", true)
             end
             return
         end
 
-        TextLabel.Text = "Executing..."
+        Ext.showToast("Executing...", false)
         local fn, compileErr = loadstring(sourceCode)
+        if not fn and sourceCode ~= boxCode and #boxCode > 0 then
+            fn, compileErr = loadstring(boxCode)
+        end
         if not fn then
-            TextLabel.Text = ("Compile error!\n%s"):format(tostring(compileErr))
+            Ext.showToast("Compile error: " .. tostring(compileErr), true)
             warn("[SimpleSpy Run Code] Compile error:", compileErr)
             return
         end
@@ -2893,14 +2923,18 @@ newButton("Run Code",
             end))
             local ok = results[1]
             if ok then
+                local label = selected and selected.Name or "CodeBox"
                 if results.n > 1 then
                     local okStr, valStr = pcall(v2s, results[2])
-                    TextLabel.Text = ("Executed successfully!\n%s"):format(okStr and valStr or tostring(results[2]))
+                    local retTxt = okStr and valStr or tostring(results[2])
+                    Ext.showToast("Run OK (" .. label .. ") -> " .. retTxt, false)
+                    print("[SimpleSpy Run Code] OK (" .. label .. ") ->", results[2])
                 else
-                    TextLabel.Text = "Executed successfully!"
+                    Ext.showToast("Run OK! Fired: " .. label, false)
+                    print("[SimpleSpy Run Code] OK! Executed:", label)
                 end
             else
-                TextLabel.Text = ("Execution error!\n%s"):format(tostring(results[2]))
+                Ext.showToast("Runtime error: " .. tostring(results[2]), true)
                 warn("[SimpleSpy Run Code] Runtime error:", results[2])
             end
         end)
