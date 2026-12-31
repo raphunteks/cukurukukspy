@@ -106,6 +106,31 @@ local CFG = {
     autoKill = true,            -- run kill aura automatically while targets are in range
     stuckSeconds = 20,          -- no forward progress this long → toast + Discord
   },
+  Stage = {
+    mode = "lanjut",            -- after a stage: "lanjut" (Next first) or "ulang" (Retry first, farm the same stage)
+    idleBeforeStart = 4,        -- seconds standing still in the lobby before pressing Start
+    homeAfter = 15,             -- seconds stuck on a screen with only Home/Back before pressing it
+    clickCooldown = 2.5,
+    -- Exact buttons win over keyword matching. Fill with a function → GuiButton, or use the REKAM buttons in
+    -- the Farm tab (they are saved in the profile).
+    startButton = nil, nextButton = nil, retryButton = nil,
+    startRemote = nil, startArgs = nil, -- start by remote instead (from the spy log)
+    startPad = nil,             -- function → part you touch/stand on to start (lobby pad)
+    keywords = {
+      start = { "play", "start", "mulai", "battle", "fight", "go", "begin", "deploy", "berangkat" },
+      next  = { "next", "continue", "lanjut", "lanjutkan", "claim", "collect", "ambil", "ok", "okay", "done",
+                "selesai", "proceed", "tap to continue", "victory" },
+      retry = { "retry", "again", "restart", "ulang", "ulangi", "replay", "try again" },
+      home  = { "home", "lobby", "back", "kembali", "menu" },
+    },
+    -- never press a button whose text or name has one of these (purchases, ads)
+    exclude = { "robux", "buy", "beli", "purchase", "shop", "toko", "store", "gamepass", "premium", "vip",
+                "watch", "tonton", "iklan", "ad", "ads", "skip", "revive", "trade", "gift", "hadiah robux" },
+  },
+  AntiAFK = {
+    interval = 60,              -- seconds without real input before a virtual nudge
+    rejoinOnKick = true,        -- rejoin the same place if the client is kicked anyway (best effort)
+  },
   Discord = {
     enabled = true,
     webhook = "",
@@ -119,7 +144,8 @@ local CFG = {
     events = {
       start = true, unload = true, report = true, coinStep = true, upgrade = false, death = true,
       finish = true, stage = true, claim = true, codes = true, hop = true, lag = true,
-      disconnect = true, stuck = true, error = false, playerJoin = false,
+      disconnect = true, stuck = true, error = false, playerJoin = false, autoStage = true, afk = true,
+      profile = false,
     },
     serverEvents = {
       -- server→client remotes worth a message, from the spy log (S→C entries), e.g.
@@ -331,6 +357,131 @@ function Logic.chooseLane(o)
   if bestCoin then return bestCoin.x, "coin" end
   return cur, "hold"
 end
+-- "PlayButton" → {"play","button"}, "Try  Again!" → {"try","again"}
+function Logic.tokenize(text)
+  if type(text) ~= "string" then return {} end
+  local s = string.gsub(text, "(%l)(%u)", "%1 %2")
+  s = string.gsub(s, "(%a)(%d)", "%1 %2")
+  s = string.gsub(s, "(%d)(%a)", "%1 %2")
+  s = string.lower(s)
+  s = string.gsub(s, "[^%w']+", " ")
+  local words = {}
+  for w in string.gmatch(s, "%S+") do table.insert(words, w) end
+  return words
+end
+
+-- whole-word / whole-phrase match against a list of keywords
+function Logic.hasKeyword(words, keywords)
+  if #words == 0 then return nil end
+  local joined = " " .. table.concat(words, " ") .. " "
+  for _, k in ipairs(keywords) do
+    if string.find(joined, " " .. k .. " ", 1, true) then return k end
+  end
+  return nil
+end
+
+-- texts: list of strings (button text, child labels, name). Returns category, keyword or nil.
+local STAGE_ORDER = { "retry", "next", "start", "home" }
+function Logic.classifyButton(texts, keywords, exclude)
+  local words = {}
+  for _, t in ipairs(texts) do
+    for _, w in ipairs(Logic.tokenize(t)) do table.insert(words, w) end
+  end
+  if Logic.hasKeyword(words, exclude) then return nil end
+  for _, cat in ipairs(STAGE_ORDER) do
+    local k = keywords[cat] and Logic.hasKeyword(words, keywords[cat])
+    if k then return cat, k end
+  end
+  return nil
+end
+
+-- found: set of categories visible now; returns the category to press after a stage
+function Logic.pickResultAction(found, mode)
+  local order = (mode == "ulang") and { "retry", "next" } or { "next", "retry" }
+  for _, cat in ipairs(order) do
+    if found[cat] then return cat end
+  end
+  return nil
+end
+
+-- profile schema validation: kind ∈ number | boolean | string | string? | strings | boolmap
+function Logic.validValue(kind, v)
+  if kind == "number" then return type(v) == "number" and v == v and v > -1e9 and v < 1e9 end
+  if kind == "boolean" then return type(v) == "boolean" end
+  if kind == "string" then return type(v) == "string" and #v <= 500 end
+  if kind == "string?" then return v == nil or (type(v) == "string" and #v <= 500) end
+  if kind == "strings" then
+    if type(v) ~= "table" or #v > 100 then return false end
+    for k, x in pairs(v) do
+      if type(k) ~= "number" or type(x) ~= "string" or #x > 100 then return false end
+    end
+    return true
+  end
+  if kind == "boolmap" then
+    if type(v) ~= "table" then return false end
+    for k, x in pairs(v) do
+      if type(k) ~= "string" or type(x) ~= "boolean" then return false end
+    end
+    return true
+  end
+  return false
+end
+
+function Logic.getPath(t, path)
+  local cur = t
+  for key in string.gmatch(path, "[^%.]+") do
+    if type(cur) ~= "table" then return nil end
+    cur = cur[key]
+  end
+  return cur
+end
+
+function Logic.setPath(t, path, value)
+  local keys = {}
+  for key in string.gmatch(path, "[^%.]+") do table.insert(keys, key) end
+  local cur = t
+  for i = 1, #keys - 1 do
+    if type(cur[keys[i]]) ~= "table" then return false end
+    cur = cur[keys[i]]
+  end
+  cur[keys[#keys]] = value
+  return true
+end
+
+-- copies only schema-listed, valid values; keys missing from the file keep their current value.
+-- returns applied, rejected counts
+function Logic.applyProfile(target, saved, schema)
+  local applied, rejected = 0, 0
+  for _, entry in ipairs(schema) do
+    local path, kind = entry[1], entry[2]
+    local v = Logic.getPath(saved, path)
+    if v ~= nil then
+      if not Logic.validValue(kind, v) then
+        rejected += 1
+      elseif kind == "boolmap" then
+        local cur = Logic.getPath(target, path)
+        if type(cur) == "table" then
+          for k, x in pairs(v) do if cur[k] ~= nil then cur[k] = x end end
+          applied += 1
+        else
+          rejected += 1
+        end
+      elseif Logic.setPath(target, path, v) then
+        applied += 1
+      else
+        rejected += 1
+      end
+    end
+  end
+  return applied, rejected
+end
+
+function Logic.safeProfileName(name)
+  if type(name) ~= "string" then return nil end
+  local s = string.gsub(name, "[^%w_%-]", "")
+  if #s == 0 or #s > 32 then return nil end
+  return s
+end
 --@@LOGIC_END
 ---------------------------------------------------------------------------------------------------
 
@@ -361,7 +512,7 @@ local hubAlive = true
 local State = {
   God = false, Farm = false, Upgrade = false, ESP = false, Aura = false, Gate = false, AntiAFK = true,
   Obstacle = false, Finish = false, Claim = false, AutoHop = false,
-  Autopilot = true,
+  Autopilot = true, AutoStage = true,
 }
 local conns = {}
 local function track(c) table.insert(conns, c) return c end
@@ -475,7 +626,7 @@ cap.httprequest = httpRequest ~= nil
 
 local Discord = { queue = {}, sent = 0, failed = 0, lastError = nil, avatarBroken = false, cooldown = {} }
 local Stats = { startTime = os.clock(), upgrades = 0, claims = 0, finishes = 0, hops = 0, auraShots = 0,
-  deaths = 0, startCoins = nil, lastCoinStep = nil }
+  deaths = 0, startCoins = nil, lastCoinStep = nil, stageStarts = 0, stageNext = 0, stageRetry = 0, afkNudges = 0 }
 local sendNowRef
 local DISCORD_COLORS = {
   info = 0x5CE1E6, good = 0x7BD389, warn = 0xFFD23F, bad = 0xFF6961, money = 0xFFB000,
@@ -1519,18 +1670,342 @@ local function hopStatus()
 end
 
 ---------------------------------------------------------------------------------------------------
--- Anti-AFK
+-- Anti-AFK berlapis
+--   L1 matikan koneksi Players.LocalPlayer.Idled milik game/Roblox (getconnections)
+--   L2 saat Idled tetap terpicu: VirtualUser klik kanan + tombol tahan/lepas
+--   L3 tiap AntiAFK.interval detik tanpa input asli: dorongan virtual (VirtualUser + VirtualInputManager)
+--   L4 kalau tetap ter-kick: rejoin place yang sama (best effort)
 ---------------------------------------------------------------------------------------------------
-track(LocalPlayer.Idled:Connect(function()
-  if not State.AntiAFK then return end
-  local ok, vu = pcall(function() return game:GetService("VirtualUser") end)
-  if ok and vu then
+local AFK = { idledFired = 0, disabledConns = 0, lastNudge = nil, lastRealInput = os.clock(), layers = {} }
+local VirtualUser do local ok, v = pcall(function() return game:GetService("VirtualUser") end) VirtualUser = ok and v or nil end
+local VIM do local ok, v = pcall(function() return game:GetService("VirtualInputManager") end) VIM = ok and v or nil end
+
+local function disableIdledConnections()
+  if not cap.getconnections then return 0 end
+  local n = 0
+  local ok, list = pcall(getconnections, LocalPlayer.Idled)
+  if ok and list then
+    for _, cn in ipairs(list) do
+      local fn = nil
+      pcall(function() fn = cn.Function end)
+      if fn ~= AFK.ownHandler then
+        if pcall(function() cn:Disable() end) then n += 1 end
+      end
+    end
+  end
+  return n
+end
+
+local function afkNudge(reason)
+  local did = {}
+  if VirtualUser then
+    if pcall(function()
+      VirtualUser:CaptureController()
+      VirtualUser:ClickButton2(Vector2.new(0, 0))
+    end) then table.insert(did, "VirtualUser") end
     pcall(function()
-      vu:CaptureController()
-      vu:ClickButton2(Vector2.new())
+      VirtualUser:Button2Down(Vector2.new(0, 0), (workspace.CurrentCamera and workspace.CurrentCamera.CFrame or CFrame.new()))
+      task.wait(0.05)
+      VirtualUser:Button2Up(Vector2.new(0, 0), (workspace.CurrentCamera and workspace.CurrentCamera.CFrame or CFrame.new()))
     end)
   end
+  if VIM then
+    if pcall(function()
+      local m = UserInputService:GetMouseLocation()
+      VIM:SendMouseMoveEvent(m.X + 1, m.Y, game)
+      task.wait(0.03)
+      VIM:SendMouseMoveEvent(m.X, m.Y, game)
+    end) then table.insert(did, "VIM") end
+  end
+  Stats.afkNudges += 1
+  AFK.lastNudge = os.clock()
+  AFK.lastWhat = (#did > 0 and table.concat(did, "+") or "GAGAL") .. " (" .. reason .. ")"
+end
+
+AFK.ownHandler = function(idleTime)
+  AFK.idledFired += 1
+  if State.AntiAFK then afkNudge(string.format("Idled %.0fs", tonumber(idleTime) or 0)) end
+end
+track(LocalPlayer.Idled:Connect(AFK.ownHandler))
+
+track(UserInputService.InputBegan:Connect(function(input)
+  local t = input.UserInputType
+  if t == Enum.UserInputType.Keyboard or t == Enum.UserInputType.Touch or t == Enum.UserInputType.MouseButton1
+    or t == Enum.UserInputType.MouseButton2 or t == Enum.UserInputType.Gamepad1 then
+    AFK.lastRealInput = os.clock()
+  end
 end))
+
+task.spawn(function()
+  while hubAlive do
+    if State.AntiAFK then
+      -- L1 again every loop: game scripts can connect to Idled later
+      local n = disableIdledConnections()
+      if n > 0 then AFK.disabledConns += n end
+      local quiet = os.clock() - math.max(AFK.lastRealInput, AFK.lastNudge or 0)
+      if quiet >= CFG.AntiAFK.interval then afkNudge("rutin") end
+    end
+    task.wait(10)
+  end
+end)
+
+local function afkStatus()
+  local layers = {
+    (cap.getconnections and "L1 ✓" or "L1 ✗"),
+    (VirtualUser and "L2 ✓" or "L2 ✗"),
+    ((VirtualUser or VIM) and "L3 ✓" or "L3 ✗"),
+    (CFG.AntiAFK.rejoinOnKick and "L4 ✓" or "L4 off"),
+  }
+  return string.format("%s · Idled %dx · dorongan %d · koneksi dimatikan %d · terakhir %s",
+    table.concat(layers, " "), AFK.idledFired, Stats.afkNudges, AFK.disabledConns,
+    AFK.lastNudge and (string.format("%.0fs lalu ", os.clock() - AFK.lastNudge) .. (AFK.lastWhat or "")) or "belum")
+end
+
+---------------------------------------------------------------------------------------------------
+-- Auto stage: mulai, lanjut, ulang
+---------------------------------------------------------------------------------------------------
+local Stage = {
+  phase = "?", lastClick = 0, lastAction = "belum ada", attempts = setmetatable({}, { __mode = "k" }),
+  recorded = { start = nil, next = nil, retry = nil }, -- path tables from REKAM, saved in profiles
+  recordTarget = nil, recordUntil = 0, stillSince = os.clock(), onlyHomeSince = nil,
+}
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+local GuiService = game:GetService("GuiService")
+local hubGuiRef -- set when the hub ScreenGui exists, so its own buttons are never pressed
+
+local function pathFromPlayerGui(inst)
+  local names, cur = {}, inst
+  while cur and cur ~= PlayerGui do
+    table.insert(names, 1, cur.Name)
+    cur = cur.Parent
+  end
+  if cur ~= PlayerGui then return nil end
+  return names
+end
+
+local function instFromPath(names)
+  if type(names) ~= "table" then return nil end
+  local cur = PlayerGui
+  for _, n in ipairs(names) do
+    if type(n) ~= "string" then return nil end
+    cur = cur:FindFirstChild(n)
+    if not cur then return nil end
+  end
+  return cur
+end
+
+local function isShown(obj)
+  if not obj:IsA("GuiObject") or not obj.Visible then return false end
+  local okI, interactable = pcall(function() return obj.Interactable end)
+  if okI and interactable == false then return false end
+  local cur = obj.Parent
+  while cur and cur ~= PlayerGui do
+    if cur:IsA("GuiObject") and not cur.Visible then return false end
+    if cur:IsA("LayerCollector") and not cur.Enabled then return false end
+    cur = cur.Parent
+  end
+  if cur ~= PlayerGui then return false end
+  local size, pos = obj.AbsoluteSize, obj.AbsolutePosition
+  local cam = workspace.CurrentCamera
+  local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+  if size.X < 6 or size.Y < 6 then return false end
+  local cx, cy = pos.X + size.X / 2, pos.Y + size.Y / 2
+  return cx >= 0 and cy >= -60 and cx <= vp.X and cy <= vp.Y
+end
+
+local function buttonTexts(btn)
+  local texts = { btn.Name }
+  if btn:IsA("TextButton") then table.insert(texts, btn.Text) end
+  for _, d in ipairs(btn:GetDescendants()) do
+    if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible then table.insert(texts, d.Text) end
+  end
+  return texts
+end
+
+local function vimClick(btn)
+  if not VIM then return false end
+  local size, pos = btn.AbsoluteSize, btn.AbsolutePosition
+  local x, y = pos.X + size.X / 2, pos.Y + size.Y / 2
+  local sg = btn:FindFirstAncestorWhichIsA("ScreenGui")
+  if not (sg and sg.IgnoreGuiInset) then
+    local okInset, inset = pcall(function() return GuiService:GetGuiInset() end)
+    if okInset then y += inset.Y end
+  end
+  return pcall(function()
+    VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
+    task.wait(0.05)
+    VIM:SendMouseButtonEvent(x, y, 0, false, game, 0)
+  end)
+end
+
+-- alternate between firing the button's own signals and a virtual click at its centre
+local function pressButton(btn)
+  local n = (Stage.attempts[btn] or 0) + 1
+  Stage.attempts[btn] = n
+  local useSignal = (cap.getconnections or cap.firesignal) and (n % 2 == 1)
+  if useSignal and fireButton(btn) then return "sinyal" end
+  if vimClick(btn) then return "klik virtual" end
+  if fireButton(btn) then return "sinyal" end
+  return nil
+end
+
+local function configuredButton(kind)
+  local b = resolve(CFG.Stage[kind .. "Button"])
+  if b and b:IsA("GuiButton") and isShown(b) then return b end
+  local r = instFromPath(Stage.recorded[kind])
+  if r and r:IsA("GuiButton") and isShown(r) then return r end
+  return nil
+end
+
+local function scanButtons()
+  local found = {}
+  for _, kind in ipairs({ "start", "next", "retry" }) do
+    local b = configuredButton(kind)
+    if b then found[kind] = { btn = b, why = "tombol tersimpan" } end
+  end
+  for _, d in ipairs(PlayerGui:GetDescendants()) do
+    if d:IsA("GuiButton") and not (hubGuiRef and d:IsDescendantOf(hubGuiRef)) and isShown(d) then
+      local cat, kw = Logic.classifyButton(buttonTexts(d), CFG.Stage.keywords, CFG.Stage.exclude)
+      if cat and not found[cat] then found[cat] = { btn = d, why = "kata '" .. kw .. "'" } end
+    end
+  end
+  return found
+end
+
+local function isRunning()
+  local _, hum, root = character()
+  if not root then return false, hum end
+  local v = root.AssemblyLinearVelocity
+  return Vector3.new(v.X, 0, v.Z).Magnitude > 4 or hum.MoveDirection.Magnitude > 0.1, hum
+end
+
+local STAGE_WORD = { start = "MULAI", next = "LANJUT", retry = "ULANG", home = "KEMBALI" }
+local function doPress(kind, entry)
+  local how = pressButton(entry.btn)
+  Stage.lastClick = os.clock()
+  local label = STAGE_WORD[kind] or kind
+  if how then
+    Stage.lastAction = string.format("%s · %s · %s · %s", label, entry.btn.Name, entry.why, how)
+    if kind == "start" then Stats.stageStarts += 1 elseif kind == "next" then Stats.stageNext += 1
+    elseif kind == "retry" then Stats.stageRetry += 1 end
+    if toast then toast("Auto stage: " .. label) end
+    notify("autoStage", "Auto stage: " .. label, string.format("Tombol `%s` (%s, %s). Total mulai %d · lanjut %d · ulang %d",
+      entry.btn.Name, entry.why, how, Stats.stageStarts, Stats.stageNext, Stats.stageRetry), "good", nil, { cooldown = 5 })
+  else
+    Stage.lastAction = label .. " · gagal menekan " .. entry.btn.Name .. " (executor tanpa getconnections/VIM)"
+  end
+end
+
+local function tickStage()
+  local running, hum = isRunning()
+  local now = os.clock()
+  if running then Stage.stillSince = now end
+  if hum == nil or (hum and hum.Health <= 0) then Stage.phase = "mati / respawn" return end
+  local found = scanButtons()
+  local resultKind = Logic.pickResultAction(found, CFG.Stage.mode)
+  if resultKind then Stage.phase = "layar hasil"
+  elseif found.start then Stage.phase = "lobby"
+  elseif running then Stage.phase = "lari"
+  else Stage.phase = "diam" end
+  if now - Stage.lastClick < CFG.Stage.clickCooldown then return end
+
+  if resultKind then
+    Stage.onlyHomeSince = nil
+    doPress(resultKind, found[resultKind])
+    return
+  end
+  local still = now - Stage.stillSince
+  if found.start then
+    Stage.onlyHomeSince = nil
+    if still >= CFG.Stage.idleBeforeStart then doPress("start", found.start) end
+    return
+  end
+  if not running and still >= CFG.Stage.idleBeforeStart then
+    local r = resolve(CFG.Stage.startRemote)
+    if r then
+      fireRemote(r, CFG.Stage.startArgs)
+      Stage.lastClick = now
+      Stats.stageStarts += 1
+      Stage.lastAction = "MULAI · remote " .. r.Name
+      return
+    end
+    local pad = resolve(CFG.Stage.startPad)
+    if pad then
+      local part = rootOf(pad)
+      local ch, _, root = character()
+      if part and root then
+        if not touch(root, part) then ch:PivotTo(CFrame.new(part.Position + Vector3.new(0, 3, 0))) end
+        Stage.lastClick = now
+        Stats.stageStarts += 1
+        Stage.lastAction = "MULAI · pad " .. pad.Name
+        return
+      end
+    end
+  end
+  if found.home and not running then
+    Stage.onlyHomeSince = Stage.onlyHomeSince or now
+    if now - Stage.onlyHomeSince >= CFG.Stage.homeAfter then
+      Stage.onlyHomeSince = nil
+      doPress("home", found.home)
+    end
+  else
+    Stage.onlyHomeSince = nil
+  end
+end
+
+-- REKAM: the next tap on a game button becomes the exact start/next/retry button
+local function guiObjectsAt(x, y)
+  local out, seen = {}, {}
+  local okInset, inset = pcall(function() return GuiService:GetGuiInset() end)
+  local dy = okInset and inset.Y or 0
+  for _, py in ipairs({ y, y - dy, y + dy }) do
+    local ok, list = pcall(function() return PlayerGui:GetGuiObjectsAtPosition(x, py) end)
+    if ok and list then
+      for _, o in ipairs(list) do if not seen[o] then seen[o] = true table.insert(out, o) end end
+    end
+  end
+  return out
+end
+
+track(UserInputService.InputBegan:Connect(function(input)
+  if not Stage.recordTarget then return end
+  if os.clock() > Stage.recordUntil then
+    Stage.recordTarget = nil
+    if toast then toast("Rekam dibatalkan (waktu habis)") end
+    return
+  end
+  if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+  for _, o in ipairs(guiObjectsAt(input.Position.X, input.Position.Y)) do
+    local btn = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
+    if btn and not (hubGuiRef and btn:IsDescendantOf(hubGuiRef)) then
+      local path = pathFromPlayerGui(btn)
+      if path then
+        local kind = Stage.recordTarget
+        Stage.recorded[kind] = path
+        Stage.recordTarget = nil
+        if toast then toast("Tersimpan " .. STAGE_WORD[kind] .. " = " .. table.concat(path, "/")) end
+        return
+      end
+    end
+  end
+end))
+
+local function startRecord(kind)
+  Stage.recordTarget = kind
+  Stage.recordUntil = os.clock() + 15
+  return "Tap tombol " .. STAGE_WORD[kind] .. " di game dalam 15 detik"
+end
+
+local function stageStatus()
+  local rec = {}
+  for _, k in ipairs({ "start", "next", "retry" }) do
+    if Stage.recorded[k] or CFG.Stage[k .. "Button"] then table.insert(rec, STAGE_WORD[k]) end
+  end
+  return string.format("fase %s · mode %s · %s · tersimpan: %s · mulai %d lanjut %d ulang %d%s",
+    Stage.phase, CFG.Stage.mode, Stage.lastAction, #rec > 0 and table.concat(rec, ",") or "-",
+    Stats.stageStarts, Stats.stageNext, Stats.stageRetry,
+    Stage.recordTarget and (" · MEREKAM " .. STAGE_WORD[Stage.recordTarget]) or "")
+end
 
 ---------------------------------------------------------------------------------------------------
 -- Discord monitors: death, kick, lag, coins, periodic report, server events, player join
@@ -1592,6 +2067,20 @@ pcall(function()
       local _, fields = buildReport("")
       notify("disconnect", "Terputus dari server", "```" .. string.sub(msg, 1, 900) .. "```", "bad", fields,
         { important = true, now = true, cooldown = 30 })
+      if State.AntiAFK and CFG.AntiAFK.rejoinOnKick and not AFK.rejoining then
+        AFK.rejoining = true
+        notify("afk", "Rejoin otomatis", "Ter-kick, mencoba masuk lagi ke place yang sama dalam 5 detik.", "warn", nil, { now = true })
+        if CFG.Hop.reexecUrl and queueOnTeleport then
+          pcall(queueOnTeleport, 'loadstring(game:HttpGet("' .. CFG.Hop.reexecUrl .. '"))()')
+        end
+        task.delay(5, function()
+          for _ = 1, 3 do
+            local okT = pcall(TeleportService.Teleport, TeleportService, game.PlaceId, LocalPlayer)
+            if okT then break end
+            task.wait(10)
+          end
+        end)
+      end
     end
   end))
 end)
@@ -1678,6 +2167,7 @@ local schedule = {
   { key = "Claim",    interval = 5,                     fn = tickClaim },
   { key = "AutoHop",  interval = 1,                     fn = tickAutoHop },
   { key = "Autopilot", interval = 0.1,                  fn = apPlan },
+  { key = "AutoStage", interval = 1,                    fn = tickStage },
 }
 local nextRun, busy = {}, {}
 track(RunService.Heartbeat:Connect(function()
@@ -1763,6 +2253,7 @@ local gui = new("ScreenGui", { Name = "LW_Hub", ResetOnSpawn = false, IgnoreGuiI
   ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 50 })
 gui.Parent = guiParent()
 espFolder.Parent = gui
+hubGuiRef = gui
 
 local camera = workspace.CurrentCamera
 local function viewport() return camera and camera.ViewportSize or Vector2.new(800, 600) end
@@ -1845,6 +2336,8 @@ local function makePage(name, color)
 end
 
 local statusFns = {}
+local refreshers = {} -- redraw every control after a profile load
+local function refreshAll() for _, f in ipairs(refreshers) do pcall(f) end end
 local function rowOrder(page) page:SetAttribute("n", (page:GetAttribute("n") or 0) + 1) return page:GetAttribute("n") end
 
 local function addToggle(page, key, labelText, statusFn, onChange)
@@ -1879,6 +2372,7 @@ local function addToggle(page, key, labelText, statusFn, onChange)
     toast(labelText .. (State[key] and " ON" or " OFF"))
   end)
   if statusFn then table.insert(statusFns, { label = status, fn = statusFn }) end
+  table.insert(refreshers, paint)
   return paint
 end
 
@@ -1896,6 +2390,7 @@ local function addOption(page, labelText, getter, onTap)
     btn.Text = getter()
     toast(labelText .. ": " .. getter())
   end)
+  table.insert(refreshers, function() btn.Text = getter() end)
 end
 
 local function addButtons(page, list)
@@ -1962,6 +2457,7 @@ local function addSwitch(page, labelText, get, set, statusFn, height)
     paint()
     toast(labelText .. (get() and " ON" or " OFF"))
   end)
+  table.insert(refreshers, paint)
 end
 
 local function addTextbox(page, labelText, get, set, placeholder)
@@ -1980,7 +2476,10 @@ local function addTextbox(page, labelText, get, set, placeholder)
     box.Text = get() or ""
     toast(labelText .. " disimpan")
   end)
+  table.insert(refreshers, function() box.Text = get() or "" end)
 end
+
+local Profile = {} -- methods are filled in after the window exists
 
 -- pages
 local pFarm = makePage("Farm", T.yellow)
@@ -1995,6 +2494,20 @@ addOption(pFarm, "Metode setir", function() return CFG.Autopilot.method == "cfra
   function() CFG.Autopilot.method = (CFG.Autopilot.method == "cframe") and "move" or "cframe" end)
 addOption(pFarm, "Auto kill otomatis", function() return CFG.Autopilot.autoKill and "YA" or "TIDAK" end,
   function() CFG.Autopilot.autoKill = not CFG.Autopilot.autoKill end)
+addToggle(pFarm, "AutoStage", "Auto mulai / lanjut / ulang stage", stageStatus)
+addOption(pFarm, "Setelah stage", function() return CFG.Stage.mode == "ulang" and "ULANG DULU" or "LANJUT DULU" end,
+  function() CFG.Stage.mode = (CFG.Stage.mode == "ulang") and "lanjut" or "ulang" end)
+addButtons(pFarm, {
+  { text = "REKAM MULAI", color = T.yellow, fn = function() return startRecord("start") end },
+  { text = "REKAM LANJUT", color = T.green, fn = function() return startRecord("next") end },
+  { text = "REKAM ULANG", color = T.pink, fn = function() return startRecord("retry") end },
+})
+addButtons(pFarm, {
+  { text = "HAPUS REKAMAN", color = T.off, fn = function()
+    Stage.recorded = { start = nil, next = nil, retry = nil }
+    return "rekaman tombol dihapus, kembali ke pencarian kata"
+  end },
+})
 addToggle(pFarm, "Farm", "Auto farm koin", farmStatus)
 addToggle(pFarm, "Gate", "Gerbang terbaik otomatis", gateStatus)
 addToggle(pFarm, "Finish", "Auto lompat ke finish", finishStatus)
@@ -2030,7 +2543,39 @@ addButtons(pSrv, {
   { text = "HOP SEKARANG", color = T.cyan, fn = function() serverHop(nil, "manual") return lastHopInfo end },
   { text = "REJOIN", color = T.yellow, fn = function() rejoin() return "rejoin…" end },
 })
-addToggle(pSrv, "AntiAFK", "Anti-AFK", function() return "klik virtual saat Roblox deteksi idle" end)
+addToggle(pSrv, "AntiAFK", "Anti-AFK berlapis", afkStatus)
+addSwitch(pSrv, "Rejoin kalau tetap ter-kick", function() return CFG.AntiAFK.rejoinOnKick end,
+  function(v) CFG.AntiAFK.rejoinOnKick = v end)
+addButtons(pSrv, { { text = "TES DORONGAN AFK", color = T.yellow, fn = function() afkNudge("tes manual") return AFK.lastWhat end } })
+
+-- Settings: profil config (semua default OFF)
+addNote(pSet, "PROFIL CONFIG: simpan/muat saklar fitur, mode, angka setelan, Discord, rekaman tombol stage, dan posisi panel ke file di workspace Delta (LastWarzone/profiles). Fungsi/path yang ditulis di kode CFG tidak ikut, tetap dari kode.")
+addTextbox(pSet, "Nama profil", function() return Profile.name end, function(v)
+  local n = Logic.safeProfileName(v)
+  if n then Profile.name = n end
+end, "huruf/angka/_/-, maks 32")
+addOption(pSet, "Pilih profil tersimpan", function() return string.upper(Profile.name or "default") end, function()
+  local list = Profile.list and Profile.list() or {}
+  if #list == 0 then return end
+  local idx = 0
+  for i, n in ipairs(list) do if n == Profile.name then idx = i end end
+  Profile.name = list[idx % #list + 1]
+end)
+addSwitch(pSet, "Simpan otomatis (tiap 30 dtk kalau berubah)", function() return Profile.meta and Profile.meta.autosave end,
+  function(v) Profile.meta.autosave = v Profile.writeMeta() end)
+addSwitch(pSet, "Muat otomatis saat hub dibuka", function() return Profile.meta and Profile.meta.autoload end,
+  function(v) Profile.meta.autoload = v Profile.meta.profile = Profile.name Profile.writeMeta() end, function()
+    return Profile.status and Profile.status() or ""
+  end, 64)
+addButtons(pSet, {
+  { text = "SIMPAN", color = T.green, fn = function() return Profile.save() end },
+  { text = "MUAT", color = T.cyan, fn = function() return Profile.load() end },
+  { text = "HAPUS", color = T.red, fn = function() return Profile.delete() end },
+})
+addButtons(pSet, { { text = "EKSPOR KE CLIPBOARD", color = T.yellow, fn = function() return Profile.export() end } })
+addTextbox(pSet, "Impor: tempel JSON profil lalu tap di luar kotak", function() return "" end, function(v)
+  if v ~= "" and Profile.import then toast(Profile.import(v)) end
+end, "{\"schema\":1, ...}")
 
 -- Settings: Discord
 addSwitch(pSet, "Notifikasi Discord", function() return CFG.Discord.enabled end,
@@ -2082,7 +2627,8 @@ local EVENT_LABELS = {
   { "finish", "Lompat ke finish" }, { "stage", "Event stage dari server" }, { "claim", "Hadiah diklaim" },
   { "codes", "Kode promo dikirim" }, { "hop", "Server hop" }, { "lag", "Lag terdeteksi" },
   { "disconnect", "Terputus / kick" }, { "stuck", "Karakter berhenti lari" }, { "error", "Error fitur" },
-  { "playerJoin", "Pemain masuk server" },
+  { "playerJoin", "Pemain masuk server" }, { "autoStage", "Auto stage menekan tombol" },
+  { "afk", "Anti-AFK: kick & rejoin" }, { "profile", "Profil disimpan/dimuat" },
 }
 for _, e in ipairs(EVENT_LABELS) do
   local key = e[1]
@@ -2193,6 +2739,261 @@ track(UserInputService.InputBegan:Connect(function(input, gp)
   end
 end))
 
+---------------------------------------------------------------------------------------------------
+-- Profil config (default OFF): LastWarzone/profiles/<nama>.json + LastWarzone/lw_meta.json
+---------------------------------------------------------------------------------------------------
+local PROFILE_DIR, META_FILE = "LastWarzone/profiles", "LastWarzone/lw_meta.json"
+local PROFILE_SCHEMA = {
+  { "Coin.radius", "number" }, { "Coin.perTick", "number" }, { "Coin.allowTeleport", "boolean" },
+  { "Zombie.espRange", "number" }, { "Gate.aheadMax", "number" }, { "Gate.groupDepth", "number" },
+  { "Gate.approach", "number" }, { "Troops.assumed", "number" },
+  { "KillAura.mode", "string?" }, { "KillAura.range", "number" }, { "KillAura.interval", "number" },
+  { "KillAura.perTick", "number" }, { "God.healLoop", "boolean" }, { "God.touchShield", "boolean" },
+  { "Upgrade.mode", "string" }, { "Upgrade.interval", "number" },
+  { "Obstacle.passMode", "string" }, { "Obstacle.range", "number" },
+  { "Finish.autoInterval", "number" }, { "Finish.useTouch", "boolean" },
+  { "Claim.interval", "number" }, { "Claim.codes", "strings" },
+  { "Hop.mode", "string" }, { "Hop.lagPing", "number" }, { "Hop.lagSeconds", "number" }, { "Hop.reexecUrl", "string?" },
+  { "Autopilot.method", "string" }, { "Autopilot.autoKill", "boolean" }, { "Autopilot.maxSpeed", "number" },
+  { "Autopilot.lookahead", "number" }, { "Autopilot.dodgeMargin", "number" }, { "Autopilot.stuckSeconds", "number" },
+  { "Stage.mode", "string" }, { "Stage.idleBeforeStart", "number" }, { "Stage.homeAfter", "number" },
+  { "Stage.clickCooldown", "number" },
+  { "AntiAFK.interval", "number" }, { "AntiAFK.rejoinOnKick", "boolean" },
+  { "Discord.enabled", "boolean" }, { "Discord.webhook", "string" }, { "Discord.username", "string" },
+  { "Discord.avatar", "string" }, { "Discord.mention", "string" }, { "Discord.reportMinutes", "number" },
+  { "Discord.coinStep", "number" }, { "Discord.events", "boolmap" },
+}
+local ALLOWED_STRINGS = {
+  ["KillAura.mode"] = { remote = true, void = true }, ["Upgrade.mode"] = { smart = true, rotate = true },
+  ["Obstacle.passMode"] = { ghost = true, noclip = true }, ["Hop.mode"] = { sepi = true, ping = true, acak = true },
+  ["Autopilot.method"] = { cframe = true, move = true }, ["Stage.mode"] = { lanjut = true, ulang = true },
+}
+
+local canFiles = typeof(writefile) == "function" and typeof(readfile) == "function"
+local function fileExists(path)
+  if typeof(isfile) == "function" then
+    local ok, r = pcall(isfile, path)
+    return ok and r == true
+  end
+  local ok = pcall(readfile, path)
+  return ok
+end
+local function ensureDirs()
+  if typeof(makefolder) ~= "function" then return end
+  for _, d in ipairs({ "LastWarzone", PROFILE_DIR }) do
+    local exists = typeof(isfolder) == "function" and select(2, pcall(isfolder, d)) == true
+    if not exists then pcall(makefolder, d) end
+  end
+end
+
+Profile.name = "default"
+Profile.meta = { autosave = false, autoload = false, profile = "default" }
+Profile.lastInfo = "belum dipakai"
+Profile.lastSaved = nil
+
+local function setCreate(t, path, value)
+  local keys = {}
+  for k in string.gmatch(path, "[^%.]+") do table.insert(keys, k) end
+  local cur = t
+  for i = 1, #keys - 1 do
+    cur[keys[i]] = cur[keys[i]] or {}
+    cur = cur[keys[i]]
+  end
+  cur[keys[#keys]] = value
+end
+
+local function snapshot()
+  local data = { schema = 1, placeId = game.PlaceId, placeVersion = game.PlaceVersion,
+    state = {}, cfg = {}, extra = {}, ui = {}, stage = {} }
+  for k, v in pairs(State) do data.state[k] = v end
+  for _, e in ipairs(PROFILE_SCHEMA) do
+    local v = Logic.getPath(CFG, e[1])
+    if v ~= nil then setCreate(data.cfg, e[1], v) end
+  end
+  data.extra.focusObstacle = AuraOpts.focusObstacle
+  data.ui.win = { win.Position.X.Offset, win.Position.Y.Offset }
+  data.ui.bubble = { bubbleWrap.Position.X.Offset, bubbleWrap.Position.Y.Offset }
+  data.ui.minimized = not win.Visible
+  data.ui.tab = activeTab
+  data.stage.recorded = Stage.recorded
+  return data
+end
+
+local function validPath(t)
+  if type(t) ~= "table" or #t == 0 or #t > 40 then return false end
+  for k, v in pairs(t) do
+    if type(k) ~= "number" or type(v) ~= "string" or #v > 100 then return false end
+  end
+  return true
+end
+
+local function applySnapshot(data)
+  if type(data) ~= "table" or data.schema ~= 1 then return "format profil tidak dikenali" end
+  -- strings that drive behaviour must be one of the known values
+  for path, allowed in pairs(ALLOWED_STRINGS) do
+    local v = Logic.getPath(data.cfg or {}, path)
+    if v ~= nil and not allowed[v] then setCreate(data.cfg, path, nil) end
+  end
+  local applied, rejected = Logic.applyProfile(CFG, data.cfg or {}, PROFILE_SCHEMA)
+  local wasObstacle, wasESP, wasGod = State.Obstacle, State.ESP, State.God
+  if type(data.state) == "table" then
+    for k in pairs(State) do
+      if type(data.state[k]) == "boolean" then State[k] = data.state[k] end
+    end
+  end
+  if wasObstacle and not State.Obstacle then restoreGhost() restoreNoclip() end
+  if wasESP and not State.ESP then clearAllEsp() end
+  if wasGod and not State.God and CFG.God.touchShield then applyShield(false) end
+  if not State.Autopilot then AP.target = nil end
+  if type(data.extra) == "table" and type(data.extra.focusObstacle) == "boolean" then AuraOpts.focusObstacle = data.extra.focusObstacle end
+  if type(data.stage) == "table" and type(data.stage.recorded) == "table" then
+    for _, k in ipairs({ "start", "next", "retry" }) do
+      local r = data.stage.recorded[k]
+      Stage.recorded[k] = validPath(r) and r or nil
+    end
+  end
+  if type(data.ui) == "table" then
+    local vp = viewport()
+    if type(data.ui.win) == "table" and type(data.ui.win[1]) == "number" and type(data.ui.win[2]) == "number" then
+      win.Position = UDim2.fromOffset(Logic.clamp(data.ui.win[1], 4, vp.X - winSize.X - 9), Logic.clamp(data.ui.win[2], 4, vp.Y - winSize.Y - 9))
+    end
+    if type(data.ui.bubble) == "table" and type(data.ui.bubble[1]) == "number" and type(data.ui.bubble[2]) == "number" then
+      bubbleWrap.Position = UDim2.fromOffset(Logic.clamp(data.ui.bubble[1], 4, vp.X - 62), Logic.clamp(data.ui.bubble[2], 4, vp.Y - 62))
+    end
+    if type(data.ui.minimized) == "boolean" then
+      win.Visible = not data.ui.minimized
+      bubbleWrap.Visible = data.ui.minimized
+    end
+    if type(data.ui.tab) == "string" and pages[data.ui.tab] then setTab(data.ui.tab) end
+  end
+  refreshAll()
+  local warnVer = (type(data.placeVersion) == "number" and data.placeVersion ~= game.PlaceVersion)
+    and string.format(" · disimpan di versi place %d, sekarang %d", data.placeVersion, game.PlaceVersion) or ""
+  return string.format("dimuat: %d setelan%s%s", applied, rejected > 0 and (", " .. rejected .. " ditolak") or "", warnVer)
+end
+
+local function encode(data)
+  local ok, json = pcall(HttpService.JSONEncode, HttpService, data)
+  return ok and json or nil
+end
+
+function Profile.writeMeta()
+  if not canFiles then return end
+  ensureDirs()
+  local json = encode(Profile.meta)
+  if json then pcall(writefile, META_FILE, json) end
+end
+
+function Profile.save()
+  if not canFiles then return "executor tidak punya writefile/readfile" end
+  ensureDirs()
+  local data = snapshot()
+  data.savedAt = os.time()
+  local json = encode(data)
+  if not json then return "gagal encode profil" end
+  local path = PROFILE_DIR .. "/" .. Profile.name .. ".json"
+  local ok, err = pcall(writefile, path, json)
+  if not ok then return "gagal tulis: " .. tostring(err) end
+  data.savedAt = nil
+  Profile.lastSaved = encode(data)
+  Profile.lastInfo = "disimpan " .. os.date("%H:%M:%S")
+  if Profile.meta.autoload then Profile.meta.profile = Profile.name Profile.writeMeta() end
+  notify("profile", "Profil disimpan", "`" .. Profile.name .. "`", "info", nil, { cooldown = 60 })
+  return "profil '" .. Profile.name .. "' disimpan"
+end
+
+function Profile.load(name)
+  name = name or Profile.name
+  if not canFiles then return "executor tidak punya writefile/readfile" end
+  local path = PROFILE_DIR .. "/" .. name .. ".json"
+  if not fileExists(path) then return "profil '" .. name .. "' belum ada" end
+  local okR, text = pcall(readfile, path)
+  if not okR then return "gagal baca: " .. tostring(text) end
+  local okJ, data = pcall(HttpService.JSONDecode, HttpService, text)
+  if not okJ then return "file profil rusak (bukan JSON)" end
+  Profile.name = name
+  local msg = applySnapshot(data)
+  local snap = snapshot()
+  Profile.lastSaved = encode(snap)
+  Profile.lastInfo = msg
+  notify("profile", "Profil dimuat", "`" .. name .. "` · " .. msg, "info", nil, { cooldown = 30 })
+  return msg
+end
+
+function Profile.delete()
+  local path = PROFILE_DIR .. "/" .. Profile.name .. ".json"
+  if not fileExists(path) then return "profil '" .. Profile.name .. "' tidak ada" end
+  if typeof(delfile) ~= "function" then return "executor tidak punya delfile" end
+  local ok = pcall(delfile, path)
+  return ok and ("profil '" .. Profile.name .. "' dihapus") or "gagal hapus"
+end
+
+function Profile.list()
+  local out = {}
+  if typeof(listfiles) == "function" then
+    local ok, files = pcall(listfiles, PROFILE_DIR)
+    if ok and type(files) == "table" then
+      for _, f in ipairs(files) do
+        local n = string.match(f, "([^/\\]+)%.json$")
+        if n and Logic.safeProfileName(n) then table.insert(out, n) end
+      end
+    end
+  end
+  table.sort(out)
+  return out
+end
+
+function Profile.export()
+  local json = encode(snapshot())
+  if not json then return "gagal encode" end
+  if typeof(setclipboard) == "function" and pcall(setclipboard, json) then return "profil disalin ke clipboard" end
+  print(json)
+  return "setclipboard tidak ada, JSON dicetak ke console"
+end
+
+function Profile.import(text)
+  local okJ, data = pcall(HttpService.JSONDecode, HttpService, text)
+  if not okJ then return "teks bukan JSON profil" end
+  local msg = applySnapshot(data)
+  Profile.lastInfo = "impor: " .. msg
+  return msg .. " (tekan SIMPAN untuk menyimpan)"
+end
+
+function Profile.status()
+  local exists = canFiles and fileExists(PROFILE_DIR .. "/" .. Profile.name .. ".json")
+  return string.format("profil %s · file %s · simpan otomatis %s · muat otomatis %s · %s",
+    Profile.name, exists and "ada" or "belum ada", Profile.meta.autosave and "ON" or "OFF",
+    Profile.meta.autoload and ("ON (" .. tostring(Profile.meta.profile) .. ")") or "OFF", Profile.lastInfo)
+end
+
+-- read meta (defaults stay OFF when the file is missing or broken)
+if canFiles and fileExists(META_FILE) then
+  local okR, text = pcall(readfile, META_FILE)
+  local okJ, m = false, nil
+  if okR then okJ, m = pcall(HttpService.JSONDecode, HttpService, text) end
+  if okJ and type(m) == "table" then
+    if type(m.autosave) == "boolean" then Profile.meta.autosave = m.autosave end
+    if type(m.autoload) == "boolean" then Profile.meta.autoload = m.autoload end
+    local n = Logic.safeProfileName(m.profile)
+    if n then Profile.meta.profile = n Profile.name = n end
+  end
+end
+refreshAll()
+
+task.spawn(function()
+  if Profile.meta.autoload then
+    task.wait(1)
+    toast("muat profil " .. Profile.name .. ": " .. Profile.load(Profile.name))
+  end
+  while hubAlive do
+    task.wait(30)
+    if hubAlive and Profile.meta.autosave and canFiles then
+      local current = encode(snapshot())
+      if current and current ~= Profile.lastSaved then Profile.save() end
+    end
+  end
+end)
+
 task.spawn(function()
   while hubAlive do
     if win.Visible then
@@ -2208,6 +3009,7 @@ task.spawn(function()
 end)
 
 local function destroy()
+  if hubAlive and Profile.meta.autosave and canFiles then pcall(Profile.save) end
   if hubAlive then
     pcall(function()
       local t, fields = buildReport("Hub ditutup")
