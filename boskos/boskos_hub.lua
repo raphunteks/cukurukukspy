@@ -1,16 +1,14 @@
 --==========================================================
---  boskos_hub.lua (v2.7 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v2.8 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + liveState + Client.Main Protocol Verified):
---    + AUTO MINIGAME REPAIR v2.7 (DEFAULT ON • DUAL-ENGINE):
---        1) Deteksi rekursif PlayerGui (JuraganKost + semua ScreenGui via 8 judul minigame) + Top HUD Banner live status!
---        2) Engine A: InvokeServer("Repair") 4x retry anti-lag (>=1.25s) + tutup "Nanti" via signal & VIM click fallback!
---        3) Engine B: Visual GUI Auto-Solver (Perbaiki Pipa, Buka Kunci, Cari Sinyal, Palu Dipan, Ganti Lampu, Usir Kecoa) via warna/geometri + VIM!
---    + AUTO GESEK KARTU & TAHAN PIN (DEFAULT ON • 100% GUI, 0 tebakan remote Pay): gesek kartu ke bawah mulus adaptif + tahan "TAHAN: TUTUP MATA"!
---    + AUTO PERBAIKI KERUSAKAN (DEFAULT ON) + AUTO-TP KORIDOR + AUTO-KLIK PROMPT "PERBAIKI"
---    + AUTO TP + TAGIH SEWA (SESUAI TP): klik Kamar Tagih / R<id>•TAGIH atau toggle -> TP depan pintu + klik prompt "Tagih" otomatis!
---    + LIVE SCANNER ANTI-PENIPU (HUD Pasif, 0 remote): deteksi FOTOKOPI, TYPO PENGHUMI, LAMBANG PALSU, KTP/UANG UV, Cerita Odd + info MinTime resmi!
---    + Quick-TP Prioritas + Multi-Lot ROI 2X + Parkiran ROI + Standar AXAHUB V3 (PlayerGui, .Activated, Blue-Cyan Light/Dark, 6 Font, <200 locals, Tanpa Anti-AFK)
+--    + ANTI-STUCK MOBILE JOYSTICK (VIM SAFE GUARD): VIM hanya aktif saat layar modal terbuka, selalu lepas ke pojok netral kanan-atas & otomatis pulihkan TouchControls/PlayerModule!
+--    + AUTO UANG TUNAI (DEFAULT ON • PURE-GUI): sorot tiap lembar, ketuk FOTOKOPI, hitung nominal asli vs Harus dibayar -> auto klik Uang kurang (TOLAK) atau Menerima Uang!
+--    + AUTO PINDAI KODE QR (DEFAULT ON • PURE-GUI): geser & kunci bingkai kuning mengikuti QR yang goyang sampai 100% + auto tap HP bila layar mati!
+--    + AUTO GESEK KARTU & TAHAN PIN (DEFAULT ON • PURE-GUI): gesek kartu ke bawah mulus adaptif + tahan "TAHAN: TUTUP MATA"!
+--    + SCANNER KTP 6/7 OTOMATIS (DEFAULT ON • HUD PASIF): cek Masa Berlaku EXPIRED (vs Hari ini), Kode Kota (10 kota resmi), Lambang, Typo PENGHUMI, Sinar UV, Cerita Odd!
+--    + AUTO MINIGAME REPAIR v2.8 (DEFAULT ON • DUAL-ENGINE): Deteksi rekursif PlayerGui + Palu Dipan velocity-lead + Pipa/Kunci/Sinyal/Lampu/Kecoa + 4x Retry Server & VIM Nanti!
+--    + AUTO PERBAIKI KERUSAKAN + AUTO TP TAGIH SEWA + Quick-TP Prioritas + Multi-Lot ROI 2X + Standar AXAHUB V3
 --==========================================================
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -35,10 +33,12 @@ local TARGET_PLACE_ID = 80903798759215
 local HAS_FIREPROMPT  = typeof(fireproximityprompt) == "function"
 
 local C = {
-	configVer          = 27,
+	configVer          = 28,
 	uiTheme            = "light",   -- "light" (Blue-Cyan Soft Light) | "dark" (Blue-Cyan Soft Dark)
 	uiFont             = "fredoka", -- "fredoka" | "gotham" | "nunito" | "ubuntu" | "source" | "code"
-	autoPayCard        = true,      -- DEFAULT ON: Pure-GUI Auto Gesek Kartu ke bawah + Auto Tahan "TAHAN: TUTUP MATA" (0 tebakan remote Pay!)
+	autoPayCard        = true,      -- DEFAULT ON: Pure-GUI Auto Gesek Kartu ke bawah + Auto Tahan "TAHAN: TUTUP MATA"
+	autoPayCash        = true,      -- DEFAULT ON: Pure-GUI Auto Uang Tunai (sorot/ketuk FOTOKOPI + hitung -> klik Uang kurang / Menerima Uang)
+	autoPayQR          = true,      -- DEFAULT ON: Pure-GUI Auto Pindai Kode QR (geser bingkai kuning ikut QR + auto tap HP mati)
 	autoMinigameRepair = true,      -- DEFAULT ON: otomatis selesaikan semua 8 minigame RepairScreen (Pipa/Lampu/Kabel/Toilet/Kecoa/Dipan/Kunci/WiFi)
 	autoRepair         = true,      -- DEFAULT ON: otomatis perbaiki kamar rusak (Auto-TP pintu + RepairStart -> >=1.25s -> Repair)
 	autoTpAction       = true,      -- DEFAULT ON: otomatis TP ke depan pintu kamar/sampah agar lolos cek jarak server lalu kembali
@@ -189,8 +189,19 @@ local ST = {
 	repairGuiBusy      = false,
 	lastRepairGuiAt    = 0,
 	lastNantiTryAt     = 0,
+	nantiClosing       = false,
 	handledRepairScr   = nil,
+	vimIsDown          = false,
+	vimLastX           = 0,
+	vimLastY           = 0,
+	vimUsedInModal     = false,
+	needJoyRestoreAt   = 0,
 	payCardBusy        = false,
+	payCashBusy        = false,
+	lastCashTryAt      = 0,
+	payCashDoneScr     = nil,
+	payQrBusy          = false,
+	lastQrTryAt        = 0,
 	payScreenSeenAt    = 0,
 	lastCardTryAt      = 0,
 	cardSwipeDur       = 0.58,
@@ -333,13 +344,15 @@ function F.loadConfig()
 	if type(data.promptRange) == "number" then C.promptRange = math.clamp(math.floor(data.promptRange), 8, 45) end
 	if type(data.buyLot) == "number" then C.buyLot = math.clamp(math.floor(data.buyLot), 1, 9) end
 	if data.repairDelay == 1.15 or data.repairDelay == 1.25 or data.repairDelay == 1.8 then C.repairDelay = data.repairDelay else C.repairDelay = 1.25 end
-	if tonumber(data.configVer) and tonumber(data.configVer) >= 27 then
+	if tonumber(data.configVer) and tonumber(data.configVer) >= 28 then
 		if type(data.autoPayCard) == "boolean" then C.autoPayCard = data.autoPayCard end
+		if type(data.autoPayCash) == "boolean" then C.autoPayCash = data.autoPayCash end
+		if type(data.autoPayQR) == "boolean" then C.autoPayQR = data.autoPayQR end
 		if type(data.autoMinigameRepair) == "boolean" then C.autoMinigameRepair = data.autoMinigameRepair end
 		if type(data.autoRepair) == "boolean" then C.autoRepair = data.autoRepair end
 	else
-		-- Migrasi sekali ke v2.7 agar Auto Gesek Kartu, Auto Minigame & Auto Repair langsung DEFAULT ON!
-		C.configVer = 27; C.autoPayCard = true; C.autoMinigameRepair = true; C.autoRepair = true
+		-- Migrasi sekali ke v2.8 agar Auto Kartu, Auto Uang Tunai, Auto Pindai QR, Auto Minigame & Auto Repair langsung DEFAULT ON!
+		C.configVer = 28; C.autoPayCard = true; C.autoPayCash = true; C.autoPayQR = true; C.autoMinigameRepair = true; C.autoRepair = true
 		F.saveConfig()
 	end
 	if type(data.autoTpAction) == "boolean" then C.autoTpAction = data.autoTpAction else C.autoTpAction = true end
@@ -1143,23 +1156,24 @@ function F.closeRepairScreenCleanly(rs)
 	ST.lastNantiTryAt = os.clock()
 	local btn = F.findNantiButton(rs)
 	if not btn then return false end
-	-- 1. Coba signal Roblox (termasuk TouchTap untuk executor mobile/iPad)
+	ST.nantiClosing = true
+	-- 1. Coba signal Roblox dulu (0 interaksi VIM -> anti ganggu joystick mobile!)
 	F.fireBtnSignals(btn, { "Activated", "MouseButton1Click", "MouseButton1Down", "MouseButton1Up", "TouchTap" })
 	task.wait(0.14)
-	if not F.getOpenRepairScreen(true) then return true end
-	-- 2. Fallback: VIM click presisi di pusat tombol "Nanti" (pakai + GetGuiInset()) saat panel BOS minimized!
+	if not F.getOpenRepairScreen(true) then
+		ST.nantiClosing = false
+		return true
+	end
+	-- 2. Fallback: VIM click aman di pusat tombol "Nanti" (pakai + GetGuiInset()) saat panel BOS minimized!
 	if S.VIM and not (UI.mainWin and UI.mainWin.Visible) and F.isDeepVisible(btn) then
 		local nx, ny = F.guiCenterScreen(btn, 0.5, 0.5)
-		pcall(function()
-			S.VIM:SendMouseMoveEvent(nx, ny, game)
-			task.wait(0.03)
-			S.VIM:SendMouseButtonEvent(nx, ny, 0, true, game, 1)
-			task.wait(0.05)
-			S.VIM:SendMouseButtonEvent(nx, ny, 0, false, game, 1)
-		end)
+		F.vimSafeTap(nx, ny, 0.045)
 		task.wait(0.18)
-		return not F.getOpenRepairScreen(true)
+		local closed = not F.getOpenRepairScreen(true)
+		ST.nantiClosing = false
+		return closed
 	end
+	ST.nantiClosing = false
 	return false
 end
 
@@ -1502,7 +1516,44 @@ function F.getErrandDetails(st)
 	return pkgRoom, binRoom, carryTxt
 end
 
--- PASSIVE LIVE SCAM DETECTOR (100% Ground-Truth Shared.Config.Images & Applicants; 0 remote dikirim!)
+-- PARSER TANGGAL & KODE KOTA KTP RESMI (Shared.Config.Applicants.Cities + Checks)
+function F.parseIndoDateNum(str)
+	if type(str) ~= "string" then return nil end
+	local d, mStr, y = str:match("(%d%d?)%s+([A-Za-z]+)%s+(%d%d%d%d)")
+	if not (d and mStr and y) then return nil end
+	local months = {
+		januari = 1, februari = 2, pebruari = 2, maret = 3, april = 4, mei = 5, juni = 6,
+		juli = 7, agustus = 8, september = 9, oktober = 10, november = 11, nopember = 11, desember = 12,
+	}
+	local m = months[string.lower(mStr)]
+	if not m then return nil end
+	return tonumber(y) * 10000 + m * 100 + tonumber(d)
+end
+
+function F.getCityCodeMap()
+	local map = {
+		bandung = "BDG", jakarta = "JKT", surabaya = "SBY", yogyakarta = "YOG", semarang = "SMG",
+		medan = "MDN", makassar = "MKS", malang = "MLG", denpasar = "DPS", palembang = "PLB",
+	}
+	local cfg = ST.cfgApplicants
+	if cfg and type(cfg.Cities) == "table" then
+		for _, pair in pairs(cfg.Cities) do
+			if type(pair) == "table" and type(pair[1]) == "string" and type(pair[2]) == "string" then
+				map[string.lower(pair[1])] = string.upper(pair[2])
+			end
+		end
+	end
+	return map
+end
+
+function F.parseRpNumber(str)
+	if type(str) ~= "string" then return nil end
+	local digits = str:gsub("[^%d]", "")
+	if #digits == 0 then return nil end
+	return tonumber(digits)
+end
+
+-- PASSIVE LIVE SCAM DETECTOR (100% Ground-Truth Shared.Config.Images, Checks & Applicants; 0 remote dikirim!)
 function F.scanActiveChallengeGui(now)
 	if not (UI.scamBanner and UI.scamBanner.Parent) then return end
 	if not C.scamDetector then UI.scamBanner.Visible = false; return end
@@ -1536,9 +1587,9 @@ function F.scanActiveChallengeGui(now)
 
 	local imgCfg = ST.cfgImages or {}
 	local badIds = {
-		[tostring(imgCfg.ktp_dasar_typo or 81065622591150)] = "TYPO JUDUL 'PENGHUMI'",
-		[tostring(imgCfg.lambang_palsu  or 106428949259296)] = "LAMBANG RUMAH PALSU",
-		[tostring(imgCfg.ktp_uv_palsu   or 85916799400515)]  = "KTP UV FOTOKOPI",
+		[tostring(imgCfg.ktp_dasar_typo or 81065622591150)] = "TYPO 'PENGHUMI' -> TANDAI Judul kartu",
+		[tostring(imgCfg.lambang_palsu  or 106428949259296)] = "LAMBANG PALSU -> TANDAI Lambang",
+		[tostring(imgCfg.ktp_uv_palsu   or 85916799400515)]  = "KTP UV FOTOKOPI -> TANDAI Sinar UV",
 		[tostring(imgCfg.uang_uv_palsu  or 102976387225152)] = "UANG UV FOTOKOPI",
 	}
 	local hits, seenHit = {}, {}
@@ -1546,9 +1597,15 @@ function F.scanActiveChallengeGui(now)
 		if not seenHit[msg] then seenHit[msg] = true; table.insert(hits, msg) end
 	end
 
+	local isCheck = (target == csNode)
+	local todayNum, expNum, expStr, todayStr = nil, nil, nil, nil
+	local ktpCode3, ktpCityName = nil, nil
+	local cityMap = isCheck and F.getCityCodeMap() or nil
+	local lblList = isCheck and {} or nil
+
 	local okD, desc = pcall(target.GetDescendants, target)
 	if okD and type(desc) == "table" then
-		for i = 1, math.min(#desc, 350) do
+		for i = 1, math.min(#desc, 380) do
 			local o = desc[i]
 			if o:IsA("ImageLabel") or o:IsA("ImageButton") then
 				local okI, img = pcall(function() return tostring(o.Image or "") end)
@@ -1556,16 +1613,62 @@ function F.scanActiveChallengeGui(now)
 					local idNum = img:match("(%d+)")
 					if idNum and badIds[idNum] then addHit(badIds[idNum]) end
 				end
-				elseif o:IsA("TextLabel") or o:IsA("TextButton") then
+			elseif o:IsA("TextLabel") or o:IsA("TextButton") then
 				local okT, txt = pcall(function() return o.Text end)
-				if okT and type(txt) == "string" and #txt >= 4 then
+				if okT and type(txt) == "string" and #txt >= 3 then
 					local up = string.upper(txt)
 					if string.find(up, "FOTOKOPI", 1, true) then addHit("TULISAN FOTOKOPI (PALSU!)") end
-					if string.find(up, "PENGHUMI", 1, true) then addHit("TYPO PENGHUMI (PALSU!)") end
+					if string.find(up, "PENGHUMI", 1, true) then addHit("TYPO PENGHUMI -> TANDAI Judul kartu") end
 					local lo = string.lower(txt)
-					if ST.oddPhrases[lo] then addHit("CERITA TIDAK MASUK AKAL (ODD!)") end
+					if ST.oddPhrases[lo] then addHit("CERITA ANEH -> TANDAI Cerita") end
+					if isCheck and F.isDeepVisible(o, target) then
+						table.insert(lblList, { obj = o, txt = txt, lo = lo, up = up })
+						if string.find(lo, "hari ini", 1, true) then
+							local dn = F.parseIndoDateNum(txt)
+							if dn then todayNum, todayStr = dn, txt end
+						end
+						local c3 = txt:match("^%s*([A-Z][A-Z][A-Z])%-%d+")
+						if c3 then ktpCode3 = c3 end
+						local cityClean = lo:gsub("^%s+", ""):gsub("%s+$", "")
+						if cityMap[cityClean] then ktpCityName = cityClean end
+					end
 				end
 			end
+		end
+	end
+
+	-- Cek Masa Berlaku (EXPIRED) & Kode Kota pada CheckScreen KTP (6/7 cek otomatis!)
+	if isCheck and lblList then
+		local berlakuLbl = nil
+		for _, item in ipairs(lblList) do
+			if string.find(item.lo, "berlaku", 1, true) and not string.find(item.lo, "masa berlaku", 1, true) then
+				local dn = F.parseIndoDateNum(item.txt)
+				if dn then expNum, expStr = dn, item.txt else berlakuLbl = item.obj end
+			end
+		end
+		if not expNum and berlakuLbl then
+			local by = berlakuLbl.AbsolutePosition.Y + berlakuLbl.AbsoluteSize.Y * 0.5
+			local bx = berlakuLbl.AbsolutePosition.X
+			local bestDx = math.huge
+			for _, item in ipairs(lblList) do
+				if item.obj ~= berlakuLbl then
+					local dn = F.parseIndoDateNum(item.txt)
+					if dn and not string.find(item.lo, "hari ini", 1, true) then
+						local iy = item.obj.AbsolutePosition.Y + item.obj.AbsoluteSize.Y * 0.5
+						local ix = item.obj.AbsolutePosition.X
+						if math.abs(iy - by) <= 22 and ix > bx and (ix - bx) < bestDx then
+							bestDx = ix - bx
+							expNum, expStr = dn, item.txt
+						end
+					end
+				end
+			end
+		end
+		if todayNum and expNum and expNum < todayNum then
+			addHit(("MASA BERLAKU EXPIRED (%s) -> TANDAI Masa berlaku"):format(tostring(expStr or "LEWAT")))
+		end
+		if ktpCode3 and ktpCityName and cityMap[ktpCityName] and ktpCode3 ~= cityMap[ktpCityName] then
+			addHit(("KODE NOMOR SALAH (%s != %s) -> TANDAI Kode nomor"):format(ktpCode3, cityMap[ktpCityName]))
 		end
 	end
 
@@ -1574,27 +1677,92 @@ function F.scanActiveChallengeGui(now)
 	if #hits > 0 then
 		UI.scamBanner.BackgroundColor3 = T.Red
 		UI.scamLbl.TextColor3 = Color3.new(1, 1, 1)
-		UI.scamLbl.Text = "PENIPU / PALSU TERDETEKSI: " .. table.concat(hits, " + ") .. "  — JANGAN TERIMA!"
+		local suffix = isCheck and "  — TANDAI & KLIK TOLAK!" or "  — AUTO TOLAK / JANGAN TERIMA!"
+		UI.scamLbl.Text = "PENIPU / PALSU TERDETEKSI: " .. table.concat(hits, " + ") .. suffix
 	else
 		UI.scamBanner.BackgroundColor3 = T.Card
 		UI.scamLbl.TextColor3 = T.Text
 		local modeHint
-		if target.Name == "PayScreen" then
-			local cardHint = ""
-			if C.autoPayCard then
-				cardHint = (UI.mainWin and UI.mainWin.Visible)
-					and " • Minimize panel BOS agar Auto Gesek Kartu berjalan!"
-					or (ST.payCardBusy and " • Auto Gesek/PIN berjalan..." or " • Auto Kartu SIAP")
-			end
-			modeHint = "PayScreen aktif" .. cardHint .. " (cek nominal/stiker QR! MinTime: Kartu/QR >=2s, Tunai >=0.8s)"
+		if not isCheck then
+			local autoHint = (UI.mainWin and UI.mainWin.Visible)
+				and " • Minimize panel BOS agar Auto Bayar (Kartu/Tunai/QR) berjalan!"
+				or ((ST.payCardBusy or ST.payCashBusy or ST.payQrBusy) and " • Auto Bayar GUI sedang berjalan..." or " • Auto Kartu/Tunai/QR SIAP")
+			modeHint = "PayScreen aktif" .. autoHint .. " (MinTime: Kartu/QR >=2s, Tunai >=0.8s)"
 		else
-			modeHint = "CheckScreen aktif • Belum ada aset palsu (tetap cek Foto, Tanggal Expired & Kode Kota!)"
+			modeHint = "CheckScreen aktif • 6/7 Cek Otomatis AMAN (Masa berlaku, Kode kota, Lambang, Judul, UV, Cerita) — tinggal cek FOTO!"
 		end
 		UI.scamLbl.Text = "SCANNER ANTI-PENIPU: " .. modeHint
 	end
 end
 
-------------------- PURE-GUI AUTO GESEK KARTU & TAHAN PIN (0 TEBAKAN REMOTE PAY) -------------------
+------------------- VIM SAFE GUARD (ANTI-STUCK MOBILE JOYSTICK!) -------------------
+function F.isAnyChallengeOpen()
+	return F.isManualModalOpen() or (F.getOpenRepairScreen() ~= nil)
+end
+
+function F.vimClamp(x, y)
+	local cam = workspace.CurrentCamera
+	local vpX = (cam and cam.ViewportSize.X) or 1024
+	local vpY = (cam and cam.ViewportSize.Y) or 768
+	return math.clamp(math.floor(x + 0.5), 4, math.floor(vpX - 4)), math.clamp(math.floor(y + 0.5), 4, math.floor(vpY - 4))
+end
+
+function F.vimSafeMove(x, y)
+	if not S.VIM then return false end
+	if not F.isAnyChallengeOpen() or (UI.mainWin and UI.mainWin.Visible) then return false end
+	local cx, cy = F.vimClamp(x, y)
+	ST.vimLastX, ST.vimLastY, ST.vimUsedInModal = cx, cy, true
+	return pcall(function() S.VIM:SendMouseMoveEvent(cx, cy, game) end)
+end
+
+function F.vimSafePress(x, y)
+	if not S.VIM then return false end
+	if not F.isAnyChallengeOpen() or (UI.mainWin and UI.mainWin.Visible) then return false end
+	local cx, cy = F.vimClamp(x, y)
+	ST.vimLastX, ST.vimLastY, ST.vimUsedInModal = cx, cy, true
+	local ok = pcall(function()
+		S.VIM:SendMouseMoveEvent(cx, cy, game)
+		task.wait(0.022)
+		S.VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+	end)
+	if ok then ST.vimIsDown = true end
+	return ok
+end
+
+function F.vimSafeRelease()
+	if not S.VIM then ST.vimIsDown = false; return end
+	if ST.vimIsDown then
+		local rx, ry = ST.vimLastX, ST.vimLastY
+		ST.vimIsDown = false
+		pcall(function() S.VIM:SendMouseButtonEvent(rx, ry, 0, false, game, 1) end)
+	end
+	-- Pindahkan kursor virtual ke pojok netral kanan-atas (jauh dari joystick kiri-bawah mobile!)
+	local cam = workspace.CurrentCamera
+	local vpX = (cam and cam.ViewportSize.X) or 1024
+	pcall(function() S.VIM:SendMouseMoveEvent(math.max(10, math.floor(vpX - 8)), 8, game) end)
+end
+
+function F.vimSafeTap(x, y, holdSec)
+	if not F.vimSafePress(x, y) then return false end
+	task.wait(holdSec or 0.03)
+	F.vimSafeRelease()
+	return true
+end
+
+function F.restoreMobileJoystick()
+	F.vimSafeRelease()
+	if F.isAnyChallengeOpen() then return end
+	pcall(function() S.GuiService.TouchControlsEnabled = true end)
+	pcall(function()
+		local pm = S.LocalPlayer:FindFirstChild("PlayerScripts") and S.LocalPlayer.PlayerScripts:FindFirstChild("PlayerModule")
+		if pm then
+			local ctrl = require(pm):GetControls()
+			if ctrl and type(ctrl.Enable) == "function" then ctrl:Enable() end
+		end
+	end)
+end
+
+------------------- PURE-GUI AUTO BAYAR (KARTU, UANG TUNAI, PINDAI KODE QR) -------------------
 function F.isDeepVisible(inst, stopAt)
 	if not (inst and inst.Parent) then return false end
 	local cur = inst
@@ -1720,23 +1888,16 @@ function F.stepPayCardGui(now)
 			if holdBtn and F.isDeepVisible(holdBtn, ps) then
 				local bx, by = F.guiCenterScreen(holdBtn, 0.5, 0.5)
 				F.pushLog("Auto PayCard: menahan 'TAHAN: TUTUP MATA' sampai PIN selesai...")
-				local usedVim = false
-				if S.VIM then
-					usedVim = pcall(function()
-						S.VIM:SendMouseMoveEvent(bx, by, game)
-						task.wait(0.03)
-						S.VIM:SendMouseButtonEvent(bx, by, 0, true, game, 1)
-					end)
-				end
+				local usedVim = F.vimSafePress(bx, by)
 				if not usedVim then
 					F.fireBtnSignals(holdBtn, { "MouseButton1Down" })
 				end
 				local tStart = os.clock()
-				while ST.alive and isGuiNodeVisible(ps) and F.isDeepVisible(holdBtn, ps) and (os.clock() - tStart) < 9.5 do
+				while ST.alive and isGuiNodeVisible(ps) and F.isDeepVisible(holdBtn, ps) and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - tStart) < 9.5 do
 					task.wait(0.08)
 				end
-				if usedVim and S.VIM then
-					pcall(function() S.VIM:SendMouseButtonEvent(bx, by, 0, false, game, 1) end)
+				if usedVim then
+					F.vimSafeRelease()
 				else
 					F.fireBtnSignals(holdBtn, { "MouseButton1Up" })
 				end
@@ -1768,31 +1929,337 @@ function F.stepPayCardGui(now)
 				local ey = math.clamp(targetEndY, sy + 130, math.floor(vpY - 12))
 				local dur = ST.cardSwipeDur
 				F.pushLog(("Auto PayCard: gesek kartu #%d (X=%d, Y %d->%d, %.2fs)..."):format(ST.cardAttempts, sx, sy, ey, dur))
-				local lastY = sy
-				local pressed = false
-				pcall(function()
-					S.VIM:SendMouseMoveEvent(sx, sy, game)
-					task.wait(0.03)
-					S.VIM:SendMouseButtonEvent(sx, sy, 0, true, game, 1)
-					pressed = true
-					task.wait(0.03)
+				if F.vimSafePress(sx, sy) then
+					task.wait(0.025)
 					local t0 = os.clock()
-					while ST.alive and isGuiNodeVisible(ps) and F.isDeepVisible(cardObj, ps) do
+					while ST.alive and isGuiNodeVisible(ps) and F.isDeepVisible(cardObj, ps) and not (UI.mainWin and UI.mainWin.Visible) do
 						local t = math.clamp((os.clock() - t0) / dur, 0, 1)
 						local curY = math.floor(sy + (ey - sy) * t + 0.5)
-						lastY = curY
-						S.VIM:SendMouseMoveEvent(sx, curY, game)
+						F.vimSafeMove(sx, curY)
 						if t >= 1 then break end
 						S.RunService.Heartbeat:Wait()
 					end
-					task.wait(0.03)
-				end)
-				if pressed then
-					pcall(function() S.VIM:SendMouseButtonEvent(sx, lastY, 0, false, game, 1) end)
+					task.wait(0.025)
+					F.vimSafeRelease()
 				end
 			end
 		end)
+		F.vimSafeRelease()
 		ST.payCardBusy = false
+	end)
+end
+
+-- PURE-GUI AUTO UANG TUNAI (Gbr 2: Sorot tiap lembar, ketuk FOTOKOPI, hitung asli vs Harus dibayar -> klik Uang kurang / Menerima Uang!)
+function F.inspectPayCashUi(ps)
+	local imgCfg = ST.cfgImages or {}
+	local id100 = tostring(imgCfg.uang_100rb or 133837601920552)
+	local id50  = tostring(imgCfg.uang_50rb  or 93120721762593)
+	local idFakeUv = tostring(imgCfg.uang_uv_palsu or 102976387225152)
+	local acceptBtn, rejectBtn, dueAmt, hasTitle = nil, nil, 0, false
+	local bills, seenPos = {}, {}
+	local fakeRects = {}
+	local okD, desc = pcall(ps.GetDescendants, ps)
+	if not (okD and type(desc) == "table") then return nil end
+
+	for i = 1, math.min(#desc, 400) do
+		local o = desc[i]
+		if o:IsA("ImageLabel") or o:IsA("ImageButton") then
+			local img = tostring(select(2, pcall(function() return o.Image end)) or "")
+			if img:match("(%d+)") == idFakeUv then table.insert(fakeRects, o) end
+		elseif o:IsA("TextButton") or o:IsA("TextLabel") then
+			local txt = tostring(select(2, pcall(function() return o.Text end)) or "")
+			local up = string.upper(txt)
+			if string.find(up, "FOTOKOPI", 1, true) and not string.find(up, "SOROT", 1, true) then
+				table.insert(fakeRects, o)
+			end
+			if F.isDeepVisible(o, ps) then
+				if string.find(up, "UANG TUNAI", 1, true) then hasTitle = true end
+				if string.find(up, "MENERIMA UANG", 1, true) then
+					acceptBtn = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
+				elseif string.find(up, "UANG KURANG", 1, true) then
+					rejectBtn = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
+				elseif string.find(up, "RP", 1, true) and o.AbsolutePosition.X < ((workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X or 1024) * 0.52) then
+					local v = F.parseRpNumber(txt)
+					if v and v >= 10000 and v < 500000000 then dueAmt = v end
+				end
+			end
+		end
+	end
+	if not (hasTitle or (acceptBtn and rejectBtn)) then return nil end
+
+	local function addBill(card, nominal)
+		local ap, as = card.AbsolutePosition, card.AbsoluteSize
+		if as.X < 65 or as.Y < 35 or as.X > 420 or as.Y > 260 then return end
+		local cx, cy = ap.X + as.X * 0.5, ap.Y + as.Y * 0.5
+		for _, pt in ipairs(seenPos) do
+			if math.abs(pt.x - cx) < 35 and math.abs(pt.y - cy) < 25 then return end
+		end
+		table.insert(seenPos, { x = cx, y = cy })
+		local isFake = false
+		local okB, bDesc = pcall(card.GetDescendants, card)
+		if okB and type(bDesc) == "table" then
+			for _, sub in ipairs(bDesc) do
+				if sub:IsA("ImageLabel") or sub:IsA("ImageButton") then
+					local idn = tostring(select(2, pcall(function() return sub.Image end)) or ""):match("(%d+)")
+					if idn == idFakeUv then isFake = true; break end
+				elseif sub:IsA("TextLabel") or sub:IsA("TextButton") then
+					local up = string.upper(tostring(select(2, pcall(function() return sub.Text end)) or ""))
+					if string.find(up, "FOTOKOPI", 1, true) then isFake = true; break end
+				end
+			end
+		end
+		if not isFake then
+			for _, fo in ipairs(fakeRects) do
+				if fo and fo.Parent then
+					local fp, fs = fo.AbsolutePosition, fo.AbsoluteSize
+					local fx, fy = fp.X + fs.X * 0.5, fp.Y + fs.Y * 0.5
+					if fx >= ap.X - 10 and fx <= ap.X + as.X + 10 and fy >= ap.Y - 10 and fy <= ap.Y + as.Y + 10 then
+						isFake = true; break
+					end
+				end
+			end
+		end
+		table.insert(bills, { obj = card, nominal = nominal, isFake = isFake })
+	end
+
+	for i = 1, math.min(#desc, 400) do
+		local o = desc[i]
+		if o:IsA("GuiObject") and F.isDeepVisible(o, ps) then
+			if o:IsA("ImageLabel") or o:IsA("ImageButton") then
+				local idNum = tostring(select(2, pcall(function() return o.Image end)) or ""):match("(%d+)")
+				if idNum == id100 or idNum == id50 then
+					local card = o:FindFirstAncestorWhichIsA("GuiButton") or (o:IsA("GuiButton") and o) or o.Parent or o
+					addBill(card, idNum == id100 and 100000 or 50000)
+				end
+			elseif o:IsA("TextLabel") then
+				local txt = tostring(select(2, pcall(function() return o.Text end)) or ""):gsub("%s+", "")
+				if txt == "100.000" or txt == "50.000" or txt == "20.000" or txt == "10.000" or txt == "5.000" then
+					local nom = F.parseRpNumber(txt) or 0
+					local card = o:FindFirstAncestorWhichIsA("GuiButton") or o.Parent or o
+					addBill(card, nom)
+				end
+			end
+		end
+	end
+	return { acceptBtn = acceptBtn, rejectBtn = rejectBtn, dueAmt = dueAmt, bills = bills }
+end
+
+function F.stepPayCashGui(now)
+	local ps = F.getOpenPayScreen()
+	if not ps then ST.payCashDoneScr = nil; return end
+	if not C.autoPayCash or ST.payCashBusy or ST.payCardBusy or ST.payQrBusy then return end
+	if ST.payCashDoneScr == ps then return end
+	if UI.mainWin and UI.mainWin.Visible then return end
+	if (now - ST.payScreenSeenAt) < 0.45 or (now - ST.lastCashTryAt) < 1.0 then return end
+
+	local info = F.inspectPayCashUi(ps)
+	if not info or not (info.acceptBtn or info.rejectBtn) then return end
+
+	ST.payCashBusy = true
+	ST.lastCashTryAt = now
+	task.spawn(function()
+		pcall(function()
+			-- 1. Gerakkan lensa UV ke setiap lembar uang & ketuk yang bertuliskan FOTOKOPI!
+			for _, b in ipairs(info.bills) do
+				if not (ST.alive and isGuiNodeVisible(ps)) or (UI.mainWin and UI.mainWin.Visible) then return end
+				local bx, by = F.guiCenterScreen(b.obj, 0.5, 0.5)
+				F.vimSafeMove(bx, by)
+				task.wait(0.11)
+			end
+			-- Re-scan setelah lensa UV menyorot seluruh lembar uang
+			local info2 = F.inspectPayCashUi(ps) or info
+			local fakeCnt, validSum = 0, 0
+			for _, b in ipairs(info2.bills) do
+				if b.isFake then
+					fakeCnt += 1
+					F.tapGuiObj(b.obj, ps, false)
+					task.wait(0.10)
+				else
+					validSum += (b.nominal or 0)
+				end
+			end
+			-- 2. Pastikan mematuhi MinTime.Tunai (0.8s -> tunggu aman 1.15s)
+			local elap = os.clock() - ST.payScreenSeenAt
+			if elap < 1.15 then task.wait(1.15 - elap) end
+			if not (ST.alive and isGuiNodeVisible(ps)) or (UI.mainWin and UI.mainWin.Visible) then return end
+
+			local due = info2.dueAmt or 0
+			if (fakeCnt > 0 and (due == 0 or validSum < due or validSum == 0))
+				or (due > 0 and validSum > 0 and validSum < due) then
+				if info2.rejectBtn and F.isDeepVisible(info2.rejectBtn, ps) then
+					ST.payCashDoneScr = ps
+					F.pushLog(("Auto PayCash: %d FOTOKOPI | Asli %s < %s -> Klik 'Uang kurang' (TOLAK)!"):format(
+						fakeCnt, F.formatRp(validSum), F.formatRp(due)
+					))
+					F.tapGuiObj(info2.rejectBtn, ps, false)
+				end
+			elseif due > 0 and validSum >= due and info2.acceptBtn and F.isDeepVisible(info2.acceptBtn, ps) then
+				ST.payCashDoneScr = ps
+				F.pushLog(("Auto PayCash: %d palsu disingkirkan | Asli %s >= %s -> Klik 'Menerima Uang'!"):format(
+					fakeCnt, F.formatRp(validSum), F.formatRp(due)
+				))
+				F.tapGuiObj(info2.acceptBtn, ps, false)
+			elseif fakeCnt > 0 and info2.rejectBtn and F.isDeepVisible(info2.rejectBtn, ps) then
+				ST.payCashDoneScr = ps
+				F.pushLog("Auto PayCash: FOTOKOPI terdeteksi -> Auto klik 'Uang kurang' (TOLAK)!")
+				F.tapGuiObj(info2.rejectBtn, ps, false)
+			end
+		end)
+		F.vimSafeRelease()
+		ST.payCashBusy = false
+	end)
+end
+
+-- PURE-GUI AUTO PINDAI KODE QR (Gbr 4: Geser bingkai kuning & terus ikuti QR yang goyang + tap HP bila layar mati!)
+function F.inspectPayQRUi(ps)
+	local cam = workspace.CurrentCamera
+	local vpX = (cam and cam.ViewportSize.X) or 1024
+	local okD, desc = pcall(ps.GetDescendants, ps)
+	if not (okD and type(desc) == "table") then return nil end
+	local hasTitle, kodeLbl, yellowFrame, phoneCard, qrImg, darkScreen = false, nil, nil, nil, nil, false
+
+	for i = 1, math.min(#desc, 400) do
+		local o = desc[i]
+		if o:IsA("GuiObject") and F.isDeepVisible(o, ps) then
+			local ap, as = o.AbsolutePosition, o.AbsoluteSize
+			local cx = ap.X + as.X * 0.5
+			if o:IsA("TextLabel") or o:IsA("TextButton") then
+				local up = string.upper(tostring(select(2, pcall(function() return o.Text end)) or ""))
+				if string.find(up, "PINDAI KODE", 1, true) then hasTitle = true end
+				if string.find(up, "KODE PEMBAYARAN", 1, true) then kodeLbl = o end
+				if cx > vpX * 0.45 and (string.find(up, "MATI", 1, true) or string.find(up, "KETUK", 1, true) or string.find(up, "NYALAKAN", 1, true)) then
+					darkScreen = true
+				end
+			end
+			-- Bingkai kuning di area kanan (biasanya Frame transparan dengan UIStroke kuning atau kuning solid)
+			if cx > vpX * 0.42 and as.X >= 60 and as.Y >= 60 and as.X <= 280 and as.Y <= 280 and math.abs(as.X - as.Y) <= 65 then
+				local stroke = o:FindFirstChildOfClass("UIStroke")
+				local isYel = false
+				if stroke then
+					local sc = stroke.Color
+					if sc.R > 0.70 and sc.G > 0.50 and sc.B < 0.45 then isYel = true end
+				end
+				if not isYel and o.BackgroundTransparency < 0.5 then
+					local bc = o.BackgroundColor3
+					if bc.R > 0.72 and bc.G > 0.52 and bc.B < 0.45 then isYel = true end
+				end
+				if not isYel and (o:IsA("ImageLabel") or o:IsA("ImageButton")) then
+					local ic = o.ImageColor3
+					if ic.R > 0.72 and ic.G > 0.52 and ic.B < 0.45 then isYel = true end
+				end
+				if isYel then yellowFrame = o end
+			end
+		end
+	end
+	if not hasTitle then return nil end
+
+	-- Temukan kartu HP & titik QR (tepat di bawah "Kode pembayaran")
+	if kodeLbl then
+		local cur = kodeLbl.Parent
+		while cur and cur ~= ps do
+			if cur:IsA("GuiObject") and cur.AbsoluteSize.X >= 100 and cur.AbsoluteSize.X <= 420 and cur.AbsoluteSize.Y >= 140 then
+				phoneCard = cur
+				if cur.AbsoluteSize.X <= 320 then break end
+			end
+			cur = cur.Parent
+		end
+		if phoneCard then
+			local kBot = kodeLbl.AbsolutePosition.Y + kodeLbl.AbsoluteSize.Y
+			for _, sub in ipairs(phoneCard:GetDescendants()) do
+				if sub:IsA("GuiObject") and sub ~= yellowFrame and sub ~= kodeLbl and F.isDeepVisible(sub, ps) then
+					local as, ap = sub.AbsoluteSize, sub.AbsolutePosition
+					if ap.Y >= kBot - 10 and as.X >= 55 and as.Y >= 55 and as.X <= 240 and as.Y <= 240 and math.abs(as.X - as.Y) <= 45 then
+						if sub:IsA("ImageLabel") or sub:IsA("Frame") then qrImg = sub; break end
+					end
+				end
+			end
+		end
+	else
+		-- Jika "Kode pembayaran" tidak terlihat saat Pindai kode aktif -> layar HP kemungkinan sedang MATI!
+		darkScreen = true
+		for i = 1, math.min(#desc, 400) do
+			local o = desc[i]
+			if o:IsA("GuiObject") and o ~= yellowFrame and F.isDeepVisible(o, ps) then
+				local ap, as = o.AbsolutePosition, o.AbsoluteSize
+				if ap.X > vpX * 0.46 and as.X >= 110 and as.X <= 340 and as.Y >= 160 and as.Y <= 520 then
+					phoneCard = o; break
+				end
+			end
+		end
+	end
+
+	-- Cek apakah ada lapisan hitam/gelap menutupi layar HP
+	if phoneCard and not darkScreen then
+		local c = phoneCard.BackgroundColor3
+		if phoneCard.BackgroundTransparency < 0.25 and c.R < 0.22 and c.G < 0.22 and c.B < 0.25 then
+			darkScreen = true
+		end
+	end
+	return { kodeLbl = kodeLbl, yellowFrame = yellowFrame, phoneCard = phoneCard, qrImg = qrImg, darkScreen = darkScreen }
+end
+
+function F.stepPayQRGui(now)
+	local ps = F.getOpenPayScreen()
+	if not ps then return end
+	if not C.autoPayQR or ST.payQrBusy or ST.payCardBusy or ST.payCashBusy or ST.payScamDetected then return end
+	if UI.mainWin and UI.mainWin.Visible then return end
+	if (now - ST.payScreenSeenAt) < 0.35 or (now - ST.lastQrTryAt) < 0.45 then return end
+
+	local info = F.inspectPayQRUi(ps)
+	if not info then return end
+
+	ST.payQrBusy = true
+	ST.lastQrTryAt = now
+	task.spawn(function()
+		pcall(function()
+			-- 1. Bila layar HP mati / gelap -> tap langsung layar HP ("Kode pembayaran") agar nyala lagi!
+			if info.darkScreen and info.phoneCard then
+				F.pushLog("Auto PayQR: layar HP mati -> tap untuk menyalakan kembali!")
+				local px, py = F.guiCenterScreen(info.phoneCard, 0.5, 0.5)
+				local clickObj = info.phoneCard:IsA("GuiButton") and info.phoneCard or info.phoneCard:FindFirstAncestorWhichIsA("GuiButton")
+				if clickObj then F.tapGuiObj(clickObj, ps, true) else F.vimSafeTap(px, py, 0.04) end
+				task.wait(0.24)
+				return
+			end
+			if not (info.yellowFrame and S.VIM) then return end
+			local function getTargetXY()
+				if info.qrImg and info.qrImg.Parent and F.isDeepVisible(info.qrImg, ps) then
+					return F.guiCenterScreen(info.qrImg, 0.5, 0.5)
+				elseif info.kodeLbl and info.kodeLbl.Parent and F.isDeepVisible(info.kodeLbl, ps) then
+					local kx, ky = F.guiCenterScreen(info.kodeLbl, 0.5, 1.0)
+					return kx, ky + math.max(58, math.floor(info.kodeLbl.AbsoluteSize.Y * 2.5))
+				elseif info.phoneCard and info.phoneCard.Parent and F.isDeepVisible(info.phoneCard, ps) then
+					return F.guiCenterScreen(info.phoneCard, 0.5, 0.56)
+				end
+				return nil, nil
+			end
+
+			local fx, fy = F.guiCenterScreen(info.yellowFrame, 0.5, 0.5)
+			F.pushLog("Auto PayQR: mengunci bingkai kuning ke atas Kode Pembayaran sampai 100%...")
+			if not F.vimSafePress(fx, fy) then return end
+			local ptrX, ptrY = fx, fy
+			local t0, lastDarkChk = os.clock(), 0
+			while ST.alive and isGuiNodeVisible(ps) and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - t0) < 11.5 do
+				local nowT = os.clock()
+				if (nowT - lastDarkChk) >= 0.30 then
+					lastDarkChk = nowT
+					local live = F.inspectPayQRUi(ps)
+					if live and live.darkScreen then break end
+				end
+				local tx, ty = getTargetXY()
+				if not tx then break end
+				local curFX, curFY = F.guiCenterScreen(info.yellowFrame, 0.5, 0.5)
+				local dx, dy = tx - curFX, ty - curFY
+				if math.abs(dx) > 2 or math.abs(dy) > 2 then
+					ptrX = ptrX + math.clamp(dx, -26, 26)
+					ptrY = ptrY + math.clamp(dy, -26, 26)
+					F.vimSafeMove(ptrX, ptrY)
+				end
+				S.RunService.Heartbeat:Wait()
+			end
+		end)
+		F.vimSafeRelease()
+		ST.payQrBusy = false
 	end)
 end
 
@@ -1817,22 +2284,18 @@ function F.findRepairPlayboard(rs)
 	return best
 end
 
-function F.tapGuiObj(obj, rs)
+function F.tapGuiObj(obj, rs, forceVim)
 	if not (obj and F.isDeepVisible(obj, rs)) then return false end
+	local fired = false
 	if obj:IsA("GuiButton") then
-		F.fireBtnSignals(obj, { "Activated", "MouseButton1Click", "MouseButton1Down", "MouseButton1Up", "TouchTap" })
+		fired = F.fireBtnSignals(obj, { "Activated", "MouseButton1Click", "MouseButton1Down", "MouseButton1Up", "TouchTap" })
 	end
-	if S.VIM and not (UI.mainWin and UI.mainWin.Visible) and F.isDeepVisible(obj, rs) then
+	-- Hemat VIM: hanya gunakan VIM tap bila sinyal tidak terpicu atau forceVim aktif (anti ganggu joystick mobile!)
+	if (forceVim or not fired) and S.VIM and not (UI.mainWin and UI.mainWin.Visible) and F.isDeepVisible(obj, rs) then
 		local x, y = F.guiCenterScreen(obj, 0.5, 0.5)
-		pcall(function()
-			S.VIM:SendMouseMoveEvent(x, y, game)
-			S.VIM:SendMouseButtonEvent(x, y, 0, true, game, 1)
-			task.wait(0.025)
-			S.VIM:SendMouseButtonEvent(x, y, 0, false, game, 1)
-		end)
-		return true
+		return F.vimSafeTap(x, y, 0.028)
 	end
-	return obj:IsA("GuiButton")
+	return fired
 end
 
 function F.solveRepairPipaOrKecoa(rs, board, isPipa)
@@ -1893,7 +2356,7 @@ function F.solveRepairPaluDipan(rs, board)
 	local okD, desc = pcall(board.GetDescendants, board)
 	if not (okD and type(desc) == "table") then return end
 	local pukulBtn, greenZone = nil, nil
-	for i = 1, math.min(#desc, 260) do
+	for i = 1, math.min(#desc, 280) do
 		local o = desc[i]
 		if o:IsA("GuiObject") and F.isDeepVisible(o, rs) then
 			if o:IsA("GuiButton") or o:IsA("TextLabel") then
@@ -1902,51 +2365,57 @@ function F.solveRepairPaluDipan(rs, board)
 					pukulBtn = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
 				end
 			end
-			if not greenZone and o.BackgroundTransparency < 0.3 then
+			if not greenZone and o.BackgroundTransparency < 0.35 then
 				local c, as = o.BackgroundColor3, o.AbsoluteSize
-				if c.G > c.R + 0.12 and c.G > c.B + 0.12 and c.G > 0.40 and as.X >= 18 and as.X <= 220 and as.Y >= 12 and as.Y <= 60 then
-					local par = o.Parent
-					if par and par:IsA("GuiObject") and par.AbsoluteSize.X >= 140 then greenZone = o end
+				if c.G > c.R + 0.08 and c.G > c.B + 0.08 and c.G > 0.38 and as.X >= 16 and as.X <= 240 and as.Y >= 10 and as.Y <= 68 then
+					greenZone = o
 				end
 			end
 		end
 	end
 	if not (pukulBtn and greenZone) then return end
 	local track = greenZone.Parent
-	local marker = nil
 	local gzY = greenZone.AbsolutePosition.Y + greenZone.AbsoluteSize.Y * 0.5
-	for _, sib in ipairs(track:GetDescendants()) do
-		if sib:IsA("GuiObject") and sib ~= greenZone and F.isDeepVisible(sib, rs) and sib.BackgroundTransparency < 0.3 then
-			local as, c = sib.AbsoluteSize, sib.BackgroundColor3
-			if as.X >= 3 and as.X <= 26 and as.Y >= 14 and c.R < 0.45 and c.G < 0.45 and c.B < 0.45 then
-				marker = sib; break
-			end
+	local marker = nil
+	local function isMarkerCandidate(o)
+		if not (o and o:IsA("GuiObject") and o ~= greenZone and o ~= pukulBtn and F.isDeepVisible(o, rs)) then return false end
+		if o.BackgroundTransparency >= 0.45 and not o:IsA("ImageLabel") then return false end
+		local as, ap, c = o.AbsoluteSize, o.AbsolutePosition, o.BackgroundColor3
+		local cy = ap.Y + as.Y * 0.5
+		if as.X < 2 or as.X > 36 or as.Y < 14 or as.Y <= as.X * 1.05 then return false end
+		if math.abs(cy - gzY) > 36 then return false end
+		if c.G > c.R + 0.10 and c.G > c.B + 0.08 then return false end
+		return true
+	end
+	if track then
+		for _, sib in ipairs(track:GetDescendants()) do
+			if isMarkerCandidate(sib) then marker = sib; break end
 		end
 	end
 	if not marker then
-		for i = 1, math.min(#desc, 260) do
-			local o = desc[i]
-			if o:IsA("GuiObject") and o ~= greenZone and F.isDeepVisible(o, rs) and o.BackgroundTransparency < 0.3 then
-				local as, ap, c = o.AbsoluteSize, o.AbsolutePosition, o.BackgroundColor3
-				local cy = ap.Y + as.Y * 0.5
-				if as.X >= 3 and as.X <= 26 and as.Y >= 16 and math.abs(cy - gzY) <= 28 and c.R < 0.45 and c.G < 0.45 and c.B < 0.45 then
-					marker = o; break
-				end
-			end
+		for i = 1, math.min(#desc, 280) do
+			if isMarkerCandidate(desc[i]) then marker = desc[i]; break end
 		end
 	end
 	if not marker then return end
-	ST.repairBannerMsg = "Visual Palu Dipan: menunggu penanda masuk zona hijau..."
+	ST.repairBannerMsg = "Visual Palu Dipan: otomatis klik PUKUL saat masuk zona hijau!"
 	local t0, lastHit = os.clock(), 0
-	while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - t0) < 5.5 do
+	local prevX, prevT = marker.AbsolutePosition.X + marker.AbsoluteSize.X * 0.5, t0
+	while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not ST.nantiClosing and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - t0) < 7.0 do
 		if not (F.isDeepVisible(marker, rs) and F.isDeepVisible(greenZone, rs)) then break end
+		local now = os.clock()
 		local mCX = marker.AbsolutePosition.X + marker.AbsoluteSize.X * 0.5
+		local dt = math.max(0.005, now - prevT)
+		local vx = (mCX - prevX) / dt
+		prevX, prevT = mCX, now
+		local predX = mCX + math.clamp(vx, -900, 900) * 0.022
 		local gL = greenZone.AbsolutePosition.X
 		local gR = gL + greenZone.AbsoluteSize.X
-		local now = os.clock()
-		if mCX >= (gL + 1) and mCX <= (gR - 1) and (now - lastHit) >= 0.28 then
+		local inNow  = (mCX >= gL and mCX <= gR)
+		local inLead = (predX >= gL + 2 and predX <= gR - 2)
+		if (inNow or inLead) and (now - lastHit) >= 0.24 then
 			lastHit = now
-			F.tapGuiObj(pukulBtn, rs)
+			F.tapGuiObj(pukulBtn, rs, false)
 		end
 		S.RunService.Heartbeat:Wait()
 	end
@@ -2047,17 +2516,14 @@ function F.solveRepairCariSinyal(rs, board)
 	local tx1 = math.floor(track.AbsolutePosition.X + track.AbsoluteSize.X + ix - 10)
 	local ty  = math.floor(track.AbsolutePosition.Y + track.AbsoluteSize.Y * 0.5 + iy)
 	ST.repairBannerMsg = "Visual Cari Sinyal: mencari titik 5 bar hijau penuh..."
-	local pressed, curX, bestX, bestG = false, kx, kx, countGreenBars()
+	local curX, bestX, bestG = kx, kx, countGreenBars()
 	pcall(function()
-		S.VIM:SendMouseMoveEvent(kx, ky, game)
-		task.wait(0.03)
-		S.VIM:SendMouseButtonEvent(kx, ky, 0, true, game, 1)
-		pressed = true
-		task.wait(0.03)
+		if not F.vimSafePress(kx, ky) then return end
+		task.wait(0.025)
 		-- Sweep kiri -> kanan pelan (otomatis melambat 3x saat >=4 bar hijau agar tidak kebablasan!), berhenti seketika saat 5 bar penuh!
 		local p, lastT = 0, os.clock()
 		local span = math.max(1, tx1 - tx0)
-		while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not (UI.mainWin and UI.mainWin.Visible) do
+		while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not ST.nantiClosing and not (UI.mainWin and UI.mainWin.Visible) do
 			local g = countGreenBars()
 			if g > bestG then bestG, bestX = g, curX end
 			if g >= needBars then break end
@@ -2067,24 +2533,22 @@ function F.solveRepairCariSinyal(rs, board)
 			local spd = (g >= (needBars - 1)) and (1 / 5.4) or (1 / 1.9)
 			p = math.clamp(p + dt * spd, 0, 1)
 			curX = math.floor(tx0 + span * p + 0.5)
-			S.VIM:SendMouseMoveEvent(curX, ty, game)
+			F.vimSafeMove(curX, ty)
 			if p >= 1 then break end
 			S.RunService.Heartbeat:Wait()
 		end
 		-- Bila belum terkunci di puncak, kembali ke bestX & tahan sampai 100%!
 		if countGreenBars() < needBars and bestG > 0 then
 			curX = bestX
-			S.VIM:SendMouseMoveEvent(curX, ty, game)
+			F.vimSafeMove(curX, ty)
 		end
 		ST.repairBannerMsg = ("Visual Cari Sinyal: tahan di sinyal %d/%d bar..."):format(countGreenBars(), needBars)
 		local hold0 = os.clock()
-		while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - hold0) < 3.6 do
+		while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not ST.nantiClosing and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - hold0) < 3.6 do
 			task.wait(0.08)
 		end
 	end)
-	if pressed then
-		pcall(function() S.VIM:SendMouseButtonEvent(curX, ty, 0, false, game, 1) end)
-	end
+	F.vimSafeRelease()
 end
 
 function F.solveRepairGantiLampu(rs, board)
@@ -2092,30 +2556,25 @@ function F.solveRepairGantiLampu(rs, board)
 	local cx, cy = F.guiCenterScreen(board, 0.5, 0.54)
 	local rad = math.clamp(math.floor(math.min(board.AbsoluteSize.X, board.AbsoluteSize.Y) * 0.22), 36, 95)
 	ST.repairBannerMsg = "Visual Ganti Lampu: memutar bohlam searah jarum jam..."
-	local pressed, lx, ly = false, cx + rad, cy
+	local lx, ly = cx + rad, cy
 	pcall(function()
-		S.VIM:SendMouseMoveEvent(lx, ly, game)
-		task.wait(0.03)
-		S.VIM:SendMouseButtonEvent(lx, ly, 0, true, game, 1)
-		pressed = true
+		if not F.vimSafePress(lx, ly) then return end
 		local t0, dur = os.clock(), 2.4
-		while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not (UI.mainWin and UI.mainWin.Visible) do
+		while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not ST.nantiClosing and not (UI.mainWin and UI.mainWin.Visible) do
 			local p = math.clamp((os.clock() - t0) / dur, 0, 1)
 			local ang = p * math.pi * 6
 			lx = math.floor(cx + math.cos(ang) * rad + 0.5)
 			ly = math.floor(cy + math.sin(ang) * rad + 0.5)
-			S.VIM:SendMouseMoveEvent(lx, ly, game)
+			F.vimSafeMove(lx, ly)
 			if p >= 1 then break end
 			S.RunService.Heartbeat:Wait()
 		end
 	end)
-	if pressed then
-		pcall(function() S.VIM:SendMouseButtonEvent(lx, ly, 0, false, game, 1) end)
-	end
+	F.vimSafeRelease()
 end
 
 function F.stepRepairGuiSolver(now)
-	if not (C.autoMinigameRepair or C.autoRepair) or ST.repairGuiBusy or ST.rpcBusy then return end
+	if not (C.autoMinigameRepair or C.autoRepair) or ST.repairGuiBusy or ST.nantiClosing then return end
 	if UI.mainWin and UI.mainWin.Visible then return end
 	local rs, rTitle = F.getOpenRepairScreen()
 	if not rs or ST.repairDoneOnSrv == rs then return end
@@ -2421,10 +2880,23 @@ function F.stepAutomation(now)
 		ST.repairBannerMsg = ""
 	end
 	local modalNow = F.isManualModalOpen() or (rsNow ~= nil)
-	if ST.lastModalOpen and not modalNow then ST.lastModalClosedAt = now end
+	if ST.lastModalOpen and not modalNow then
+		ST.lastModalClosedAt = now
+		F.vimSafeRelease()
+		if ST.vimUsedInModal then
+			ST.needJoyRestoreAt = now + 0.35
+		end
+	end
 	ST.lastModalOpen = modalNow
+	if not modalNow and ST.needJoyRestoreAt > 0 and now >= ST.needJoyRestoreAt then
+		ST.needJoyRestoreAt = 0
+		ST.vimUsedInModal = false
+		F.restoreMobileJoystick()
+	end
 	F.stepRemoteAutomations(now)
 	pcall(F.stepPayCardGui, now)
+	pcall(F.stepPayCashGui, now)
+	pcall(F.stepPayQRGui, now)
 	pcall(F.stepRepairGuiSolver, now)
 	pcall(F.scanActiveChallengeGui, now)
 end
@@ -2747,7 +3219,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v2.7 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v2.8 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -3069,27 +3541,29 @@ function F.buildAutoTab(pAuto)
 	end
 
 	-- Toggle Utama (DEFAULT ON sesuai permintaan) + Otomasi Remote Verified
-	F.addSwitchRow(pAuto, 3, "AUTO GESEK KARTU & TAHAN PIN (DEFAULT ON • GUI)", "Gesek kartu mulus adaptif ke bawah + tahan 'TAHAN: TUTUP MATA' otomatis (minimize BOS dulu!)", "autoPayCard", T.Green)
-	F.addSwitchRow(pAuto, 4, "AUTO MINIGAME REPAIR — 8 MINIGAME (DEFAULT ON)", "Dual-Engine: Deteksi rekursif PlayerGui + Visual Auto-Klik (Pipa/Kunci/Sinyal/Dipan/Lampu/Kecoa) + 4x Retry Server & VIM Nanti", "autoMinigameRepair", T.Cyan)
-	F.addSwitchRow(pAuto, 5, "AUTO PERBAIKI KERUSAKAN (DEFAULT ON)", "Auto-TP pintu + bypass 8 minigame + auto-klik prompt 'Perbaiki' depan pintu", "autoRepair", T.Cyan)
-	F.addSwitchRow(pAuto, 6, "AUTO-TP KE PINTU SAAT AKSI (DEFAULT ON)", "Otomatis TP tepat ke koridor depan pintu/sampah agar lolos cek jarak server lalu kembali", "autoTpAction", T.Lime)
-	F.addSwitchRow(pAuto, 7, "SCANNER ANTI-PENIPU (DEFAULT ON • HUD PASIF)", "Deteksi FOTOKOPI/TYPO/LAMBANG/KTP UV/Uang UV/Cerita Odd saat PayScreen/CheckScreen buka", "scamDetector", T.Green)
-	F.addSwitchRow(pAuto, 8, "AUTO TP + BUKA TAGIHAN SEWA", "Otomatis TP ke tiap kamar TAGIH & picu prompt Tagih (jeda saat layar bayar terbuka)", "autoTpTagih", T.Amber)
-	F.addSwitchRow(pAuto, 9, "AUTO BUY KAMAR KOS (Open)", "Otomatis buka kamar baru di Lot terpilih saat Cash cukup & tukang kosong", "autoBuyRoom", T.Lime)
-	F.addSwitchRow(pAuto, 10, "AUTO SAPU SAMPAH (Clean)", "Otomatis sapu sampah aktif via remote + Auto-TP fallback (+Rp5RB)", "autoClean", T.Green)
-	F.addSwitchRow(pAuto, 11, "AUTO NIMBRUNG HANGOUT (Join)", "Otomatis ikut ngobrol grup penghuni tiap 20d agar penghuni makin betah", "autoHangout", T.Lime)
-	F.addSwitchRow(pAuto, 12, "AUTO USIR PENUNGGAK (Evict)", "Auto-TP pintu + usir penghuni yang menolak bayar & jatuh tempo", "autoEvict", T.Amber)
-	F.addSwitchRow(pAuto, 13, "AUTO TANGKAP MALING (Catch)", "Otomatis kirim Catch saat event state.Thief aktif", "autoCatch", T.Red)
+	F.addSwitchRow(pAuto, 3, "AUTO UANG TUNAI & TOLAK FOTOKOPI (DEFAULT ON • GUI)", "Sorot tiap lembar uang, ketuk FOTOKOPI, hitung total -> auto klik Uang kurang (TOLAK) / Menerima Uang", "autoPayCash", T.Green)
+	F.addSwitchRow(pAuto, 4, "AUTO PINDAI KODE QR (DEFAULT ON • GUI)", "Geser & kunci bingkai kuning ikuti QR goyang sampai 100% + auto klik HP bila layar mati", "autoPayQR", T.Green)
+	F.addSwitchRow(pAuto, 5, "AUTO GESEK KARTU & TAHAN PIN (DEFAULT ON • GUI)", "Gesek kartu mulus adaptif ke bawah + tahan 'TAHAN: TUTUP MATA' otomatis (minimize BOS dulu!)", "autoPayCard", T.Green)
+	F.addSwitchRow(pAuto, 6, "AUTO MINIGAME REPAIR — 8 MINIGAME (DEFAULT ON)", "Dual-Engine: Deteksi rekursif PlayerGui + Palu Dipan velocity-lead + Pipa/Kunci/Sinyal/Lampu/Kecoa + 4x Retry Server", "autoMinigameRepair", T.Cyan)
+	F.addSwitchRow(pAuto, 7, "AUTO PERBAIKI KERUSAKAN (DEFAULT ON)", "Auto-TP pintu + bypass 8 minigame + auto-klik prompt 'Perbaiki' depan pintu", "autoRepair", T.Cyan)
+	F.addSwitchRow(pAuto, 8, "AUTO-TP KE PINTU SAAT AKSI (DEFAULT ON)", "Otomatis TP tepat ke koridor depan pintu/sampah agar lolos cek jarak server lalu kembali", "autoTpAction", T.Lime)
+	F.addSwitchRow(pAuto, 9, "SCANNER KTP 6/7 & ANTI-PENIPU (DEFAULT ON • HUD)", "Deteksi Masa Berlaku EXPIRED, Kode Kota, Lambang, Typo PENGHUMI, KTP/Uang UV FOTOKOPI, Cerita Odd", "scamDetector", T.Green)
+	F.addSwitchRow(pAuto, 10, "AUTO TP + BUKA TAGIHAN SEWA", "Otomatis TP ke tiap kamar TAGIH & picu prompt Tagih (jeda saat layar bayar terbuka)", "autoTpTagih", T.Amber)
+	F.addSwitchRow(pAuto, 11, "AUTO BUY KAMAR KOS (Open)", "Otomatis buka kamar baru di Lot terpilih saat Cash cukup & tukang kosong", "autoBuyRoom", T.Lime)
+	F.addSwitchRow(pAuto, 12, "AUTO SAPU SAMPAH (Clean)", "Otomatis sapu sampah aktif via remote + Auto-TP fallback (+Rp5RB)", "autoClean", T.Green)
+	F.addSwitchRow(pAuto, 13, "AUTO NIMBRUNG HANGOUT (Join)", "Otomatis ikut ngobrol grup penghuni tiap 20d agar penghuni makin betah", "autoHangout", T.Lime)
+	F.addSwitchRow(pAuto, 14, "AUTO USIR PENUNGGAK (Evict)", "Auto-TP pintu + usir penghuni yang menolak bayar & jatuh tempo", "autoEvict", T.Amber)
+	F.addSwitchRow(pAuto, 15, "AUTO TANGKAP MALING (Catch)", "Otomatis kirim Catch saat event state.Thief aktif", "autoCatch", T.Red)
 
 	UI.promptSubLbl = F.addSwitchRow(
-		pAuto, 14, "AUTO PROMPT TERDEKAT",
+		pAuto, 16, "AUTO PROMPT TERDEKAT",
 		HAS_FIREPROMPT and ("Picu ProximityPrompt <= " .. tostring(C.promptRange) .. " stud (skip Bangun/Upgrade/Gabung)")
 			or "Executor tidak mendukung fireproximityprompt",
 		"autoPrompt", T.Green
 	)
-	F.addSwitchRow(pAuto, 15, "AUTO TP KE SAMPAH PLOT SENDIRI", "Teleport ke Workspace.Estate.Trash di plotmu (opsional)", "autoTpTrash", T.Cyan)
+	F.addSwitchRow(pAuto, 17, "AUTO TP KE SAMPAH PLOT SENDIRI", "Teleport ke Workspace.Estate.Trash di plotmu (opsional)", "autoTpTrash", T.Cyan)
 
-	local rngCard = makeCard(pAuto, { LayoutOrder = 16, Size = UDim2.new(1, 0, 0, 52) })
+	local rngCard = makeCard(pAuto, { LayoutOrder = 18, Size = UDim2.new(1, 0, 0, 52) })
 	New("TextLabel", {
 		Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
@@ -3107,14 +3581,13 @@ function F.buildAutoTab(pAuto)
 		UI.rangeBtns[rVal] = rb
 	end
 
-	-- 3 Fitur yang belum ada schema payload-nya (disajikan jujur, 0 tebakan!)
+	-- 2 Fitur yang belum ada schema payload-nya (disajikan jujur, 0 tebakan!)
 	local LOCKED = {
-		{ "AUTO SUBMIT BAYAR (Tunai/QR)", "Kartu sudah 100% Auto-GUI! Tunai/QR butuh log Pay atau dump PayScreen" },
 		{ "AUTO UPGRADE PERABOT / STAF",  "Butuh nama action & argumen dari Client/KostPanel" },
-		{ "AUTO CEK KTP & ANTAR PAKET",   "Butuh argumen CheckScreen & Errand dari Client/World" },
+		{ "AUTO ANTAR PAKET / ERRAND",    "KTP 6/7 & Bayar (Kartu/Tunai/QR) sudah Auto-GUI! Errand butuh argumen Client/World" },
 	}
 	for idx, mod in ipairs(LOCKED) do
-		local c = makeCard(pAuto, { LayoutOrder = 16 + idx, Size = UDim2.new(1, 0, 0, 42) })
+		local c = makeCard(pAuto, { LayoutOrder = 18 + idx, Size = UDim2.new(1, 0, 0, 42) })
 		New("TextLabel", {
 			Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -96, 0, 15), BackgroundTransparency = 1,
 			Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
@@ -3270,7 +3743,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v2.7", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v2.8", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -3451,7 +3924,7 @@ end
 
 function F.destroy()
 	ST.alive = false
-	if S.VIM then pcall(function() S.VIM:SendMouseButtonEvent(0, 0, 0, false, game, 1) end) end
+	F.vimSafeRelease()
 	for _, c in ipairs(ST.conns) do pcall(function() c:Disconnect() end) end
 	table.clear(ST.conns)
 	if UI.gui and UI.gui.Parent then pcall(function() UI.gui:Destroy() end) end
@@ -3473,8 +3946,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v2.7 aktif — Dual-Engine Auto Minigame Repair (Rekursif PlayerGui + Visual Solver Pipa/Kunci/Sinyal/Dipan/Lampu + 4x Retry & VIM Nanti) + Auto Gesek Kartu siap!")
-F.notify("AXAHUB — Simulator Bos Kos v2.7", "Aktif! Auto Repair Dual-Engine (Visual Solver + 4x Retry + Live Banner) & Auto Gesek Kartu siap.", 4)
+F.pushLog("BosKos Hub v2.8 aktif — Anti-Stuck Joystick Mobile + Auto Tunai (FOTOKOPI->Tolak) + Auto Pindai QR (Auto Wake) + KTP 6/7 Scanner + Palu Dipan Lead siap!")
+F.notify("AXAHUB — Simulator Bos Kos v2.8", "Aktif! Auto Tunai/QR/Kartu + KTP 6/7 + Palu Dipan + Anti-Stuck Joystick siap.", 4)
 
 do
 	local lastRefresh = 0
