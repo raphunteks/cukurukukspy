@@ -2194,7 +2194,9 @@ end))
 
 ---------------------------------------------------------------------------------------------------
 -- UI: light neobrutalism, mobile first
+-- Wrapped in _mountUI() so the top-level chunk stays well below Luau's 200 local register limit.
 ---------------------------------------------------------------------------------------------------
+local function _mountUI()
 local T = {
   bg      = Color3.fromRGB(255, 248, 231),
   card    = Color3.fromRGB(255, 255, 255),
@@ -3047,3 +3049,6 @@ task.spawn(function()
     { name = "Executor", value = table.concat(capOn, ", "), inline = false },
   })
 end)
+end
+
+_mountUI()
