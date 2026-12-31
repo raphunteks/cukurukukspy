@@ -1752,12 +1752,19 @@ end
 function F.restoreMobileJoystick()
 	F.vimSafeRelease()
 	if F.isAnyChallengeOpen() then return end
+	pcall(function() S.UIS.ModalEnabled = false end)
 	pcall(function() S.GuiService.TouchControlsEnabled = true end)
 	pcall(function()
 		local pm = S.LocalPlayer:FindFirstChild("PlayerScripts") and S.LocalPlayer.PlayerScripts:FindFirstChild("PlayerModule")
 		if pm then
 			local ctrl = require(pm):GetControls()
-			if ctrl and type(ctrl.Enable) == "function" then ctrl:Enable() end
+			if ctrl and type(ctrl.Enable) == "function" then
+				-- Reset DynamicThumbstick.moveTouchObject & moveVector agar joystick mobile 100% bebas dari stuck!
+				if S.UIS.TouchEnabled and type(ctrl.Disable) == "function" then
+					ctrl:Disable()
+				end
+				ctrl:Enable(true)
+			end
 		end
 	end)
 end
@@ -1835,8 +1842,8 @@ function F.inspectPayCardUi(ps)
 	return holdBtn, cardObj, readerObj, lcdUp
 end
 
+-- Anti-Double-Hit: picu HANYA 1 sinyal pertama yang punya koneksi aktif (cegah klik ganda di Palu Dipan!)
 function F.fireBtnSignals(btn, sigNames)
-	local fired = false
 	if typeof(getconnections) == "function" then
 		for _, sn in ipairs(sigNames) do
 			local okS, sig = pcall(function() return btn[sn] end)
@@ -1844,18 +1851,27 @@ function F.fireBtnSignals(btn, sigNames)
 				local okC, conns = pcall(getconnections, sig)
 				if okC and type(conns) == "table" and #conns > 0 then
 					for _, c in ipairs(conns) do pcall(function() c:Fire() end) end
-					fired = true
+					if sn == "MouseButton1Down" then
+						local okU, sigU = pcall(function() return btn.MouseButton1Up end)
+						if okU and sigU then
+							local okCU, connsU = pcall(getconnections, sigU)
+							if okCU and type(connsU) == "table" then
+								for _, cu in ipairs(connsU) do pcall(function() cu:Fire() end) end
+							end
+						end
+					end
+					return true
 				end
 			end
 		end
 	end
-	if not fired and typeof(firesignal) == "function" then
+	if typeof(firesignal) == "function" then
 		for _, sn in ipairs(sigNames) do
 			local okS, sig = pcall(function() return btn[sn] end)
-			if okS and sig and pcall(firesignal, sig) then fired = true end
+			if okS and sig and pcall(firesignal, sig) then return true end
 		end
 	end
-	return fired
+	return false
 end
 
 function F.stepPayCardGui(now)
@@ -2387,33 +2403,51 @@ function F.solveRepairPaluDipan(rs, board)
 		if c.G > c.R + 0.10 and c.G > c.B + 0.08 then return false end
 		return true
 	end
-	if track then
-		for _, sib in ipairs(track:GetDescendants()) do
-			if isMarkerCandidate(sib) then marker = sib; break end
+	-- Pilih penanda yang BENAR-BENAR BERGERAK di sepanjang track (sampling 3 frame Heartbeat -> 100% akurat!)
+	local cands = {}
+	for i = 1, math.min(#desc, 280) do
+		if isMarkerCandidate(desc[i]) then
+			table.insert(cands, { obj = desc[i], x0 = desc[i].AbsolutePosition.X, move = 0 })
 		end
 	end
-	if not marker then
-		for i = 1, math.min(#desc, 280) do
-			if isMarkerCandidate(desc[i]) then marker = desc[i]; break end
+	if #cands > 1 then
+		for _ = 1, 3 do
+			S.RunService.Heartbeat:Wait()
+			for _, cd in ipairs(cands) do
+				if cd.obj and cd.obj.Parent then
+					local dx = math.abs(cd.obj.AbsolutePosition.X - cd.x0)
+					if dx > cd.move then cd.move = dx end
+				end
+			end
 		end
+		table.sort(cands, function(a, b) return a.move > b.move end)
+		if cands[1].move > 0.5 then marker = cands[1].obj end
+	end
+	if not marker and #cands >= 1 then
+		for _, cd in ipairs(cands) do
+			local c = cd.obj.BackgroundColor3
+			if c.R < 0.42 and c.G < 0.42 and c.B < 0.42 then marker = cd.obj; break end
+		end
+		marker = marker or cands[1].obj
 	end
 	if not marker then return end
 	ST.repairBannerMsg = "Visual Palu Dipan: otomatis klik PUKUL saat masuk zona hijau!"
-	local t0, lastHit = os.clock(), 0
+	local t0, lastHit, lastGzX = os.clock(), 0, greenZone.AbsolutePosition.X
 	local prevX, prevT = marker.AbsolutePosition.X + marker.AbsoluteSize.X * 0.5, t0
-	while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not ST.nantiClosing and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - t0) < 7.0 do
+	while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not ST.nantiClosing and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - t0) < 11.5 do
 		if not (F.isDeepVisible(marker, rs) and F.isDeepVisible(greenZone, rs)) then break end
 		local now = os.clock()
+		local gL = greenZone.AbsolutePosition.X
+		local gR = gL + greenZone.AbsoluteSize.X
+		if math.abs(gL - lastGzX) > 8 then lastGzX = gL; lastHit = 0 end
 		local mCX = marker.AbsolutePosition.X + marker.AbsoluteSize.X * 0.5
 		local dt = math.max(0.005, now - prevT)
 		local vx = (mCX - prevX) / dt
 		prevX, prevT = mCX, now
-		local predX = mCX + math.clamp(vx, -900, 900) * 0.022
-		local gL = greenZone.AbsolutePosition.X
-		local gR = gL + greenZone.AbsoluteSize.X
-		local inNow  = (mCX >= gL and mCX <= gR)
+		local predX = mCX + math.clamp(vx, -900, 900) * 0.018
+		local inNow  = (mCX >= gL + 1 and mCX <= gR - 1)
 		local inLead = (predX >= gL + 2 and predX <= gR - 2)
-		if (inNow or inLead) and (now - lastHit) >= 0.24 then
+		if (inNow or inLead) and (now - lastHit) >= 0.34 then
 			lastHit = now
 			F.tapGuiObj(pukulBtn, rs, false)
 		end
