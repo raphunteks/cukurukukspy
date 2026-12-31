@@ -18,12 +18,32 @@
   Each is resolved once with a 3 s timeout (and retried after 15 s if it was missing).
 ]]
 
--- Live server snapshot populated automatically from verified BuyUpgrade returnValues[3]
+-- Live server snapshot populated from ProfileBootstrap.requestProfile & BuyUpgrade / Claim returns
 local LWServer = {}
-local function buyUpgradeRemote()
+local function getLWRemote(name)
   local rs = game:GetService("ReplicatedStorage")
   local rem = rs:FindFirstChild("Remotes") or rs:WaitForChild("Remotes", 3)
-  return rem and (rem:FindFirstChild("BuyUpgrade") or rem:WaitForChild("BuyUpgrade", 3)) or nil
+  return rem and (rem:FindFirstChild(name) or rem:WaitForChild(name, 3)) or nil
+end
+local function buyUpgradeRemote() return getLWRemote("BuyUpgrade") end
+local function claimChestRemote() return getLWRemote("ClaimLobbyChest") end
+local function claimGroupRemote() return getLWRemote("ClaimGroupGems") end
+local function syncLWProfile()
+  local ok, prof = pcall(function()
+    local rf = game:GetService("ReplicatedFirst")
+    local pb = rf:FindFirstChild("ProfileBootstrap") or rf:WaitForChild("ProfileBootstrap", 3)
+    if not pb then return nil end
+    local mod = require(pb)
+    if type(mod) == "table" and type(mod.requestProfile) == "function" then
+      return mod.requestProfile()
+    end
+    return nil
+  end)
+  if ok and type(prof) == "table" and type(prof.coins) == "number" then
+    for k, v in pairs(prof) do LWServer[k] = v end
+    return true, LWServer
+  end
+  return false, nil
 end
 
 local CFG = {
@@ -68,12 +88,11 @@ local CFG = {
     interval = 1.0,
     mode = "smart",             -- "smart" = best stat gain per coin, "rotate" = take turns
     items = {
-      -- Verified on live Last Warzone build via SimpleSpy (ReplicatedStorage.Remotes.BuyUpgrade)
-      { label = "Damage",    remote = buyUpgradeRemote, args = { "Damage", 0 },   button = nil, cost = function() return LWServer.damageCost end,   level = function() return LWServer.damageLevel end,   costLabel = nil, weight = 1.0 },
-      { label = "Fire Rate", remote = buyUpgradeRemote, args = { "FireRate", 0 }, button = nil, cost = function() return LWServer.fireRateCost end, level = function() return LWServer.fireRateLevel end, costLabel = nil, weight = 1.0 },
-      { label = "Revenue",   remote = buyUpgradeRemote, args = { "Revenue", 0 },  button = nil, cost = function() return LWServer.revenueCost end,  level = function() return LWServer.revenueLevel end,  costLabel = nil, weight = 0.8 },
-      -- Prajurit (Soldier) arg belum tertangkap di SimpleSpy -> tetap LOCKED sampai terverifikasi
-      { label = "Prajurit (LOCKED)", remote = nil, args = nil, button = nil, cost = nil, costLabel = nil, weight = 1.0 },
+      -- 100% verified from GameClient v_u_195 + SimpleSpy (ReplicatedStorage.Remotes.BuyUpgrade)
+      { label = "Damage",    remote = buyUpgradeRemote, args = { "Damage", 0 },       button = nil, cost = function() return LWServer.damageCost end,   level = function() return LWServer.damageLevel end,   costLabel = nil, weight = 1.0 },
+      { label = "Fire Rate", remote = buyUpgradeRemote, args = { "FireRate", 0 },     button = nil, cost = function() return LWServer.fireRateCost end, level = function() return LWServer.fireRateLevel end, costLabel = nil, weight = 1.0 },
+      { label = "Revenue",   remote = buyUpgradeRemote, args = { "Revenue", 0 },      button = nil, cost = function() return LWServer.revenueCost end,  level = function() return LWServer.revenueLevel end,  costLabel = nil, weight = 0.8 },
+      { label = "Prajurit",  remote = buyUpgradeRemote, args = { "BonusSoldier", 0 }, button = nil, cost = function() return LWServer.bonusSoldierCost or LWServer.soldierCost end, level = function() return LWServer.bonusSoldiers end, costLabel = nil, weight = 1.2 },
     },
   },
   Obstacle = {
@@ -92,12 +111,13 @@ local CFG = {
   Claim = {
     interval = 60,
     items = {
-      { label = "Hadiah harian", remote = nil, args = nil },
-      { label = "Playtime",      remote = nil, args = nil },
+      -- Verified from GameClient (ReplicatedStorage.Remotes.ClaimLobbyChest & ClaimGroupGems)
+      { label = "Lobby Chest", remote = claimChestRemote, args = {} },
+      { label = "Group Gems",  remote = claimGroupRemote, args = {} },
     },
-    codes = {},                 -- promo codes to try, e.g. {"RELEASE"} (from the game page / Discord)
-    codeRemote = nil,           -- function → the redeem remote (from spy log while typing a code)
-    codeArgs = nil,             -- function(code) → {args...}; nil = { code }
+    codes = {},                 -- promo codes (tidak ada remote kode promo di GameClient)
+    codeRemote = nil,
+    codeArgs = nil,
   },
   Hop = {
     mode = "sepi",              -- "sepi" (fewest players), "ping" (lowest listed ping), "acak" (random non-full)
@@ -1598,11 +1618,31 @@ local function tickClaim()
     if item.remote and now - (claimLast[item] or -math.huge) >= CFG.Claim.interval then
       local r = resolve(item.remote)
       if r then
-        fireRemote(r, item.args)
         claimLast[item] = now
-        Stats.claims += 1
-        lastClaimInfo = "klaim " .. item.label .. " " .. os.date("%H:%M:%S")
-        notify("claim", "Hadiah diklaim", "**" .. item.label .. "**", "money")
+        local args = item.args or {}
+        if r:IsA("RemoteFunction") then
+          local ok, res1, res2 = pcall(r.InvokeServer, r, table.unpack(args))
+          if ok then
+            if type(res2) == "table" then
+              for k, v in pairs(res2) do LWServer[k] = v end
+            end
+            local claimed = (res1 == "OK") or (res1 == true) or (type(res1) == "number" and res1 > 0)
+            if claimed then
+              Stats.claims += 1
+              lastClaimInfo = "klaim " .. item.label .. " " .. os.date("%H:%M:%S")
+              notify("claim", "Hadiah diklaim", "**" .. item.label .. "** (" .. tostring(res1) .. ")", "money")
+            else
+              lastClaimInfo = item.label .. ": " .. tostring(res1 or "cooldown")
+            end
+          else
+            report("Claim:" .. item.label, res1)
+          end
+        else
+          fireRemote(r, args)
+          Stats.claims += 1
+          lastClaimInfo = "klaim " .. item.label .. " " .. os.date("%H:%M:%S")
+          notify("claim", "Hadiah diklaim", "**" .. item.label .. "**", "money")
+        end
       end
     end
   end
@@ -2593,6 +2633,32 @@ addButtons(pUp, {
     local ok = buyItem(CFG.Upgrade.items[3])
     return ok and ("REV Lv" .. tostring(LWServer.revenueLevel or "?") .. " · Koin " .. tostring(LWServer.coins or "?")) or lastUpgradeInfo
   end },
+  { text = "+PRAJURIT", color = T.cyan, fn = function()
+    local ok = buyItem(CFG.Upgrade.items[4])
+    return ok and ("Prajurit +" .. tostring(LWServer.bonusSoldiers or "?") .. " · Koin " .. tostring(LWServer.coins or "?")) or lastUpgradeInfo
+  end },
+})
+addButtons(pUp, {
+  { text = "SYNC PROFIL", color = T.yellow, fn = function()
+    local ok = syncLWProfile()
+    return ok and ("Profil sinkron · Koin " .. tostring(LWServer.coins)) or "Gagal baca ProfileBootstrap"
+  end },
+  { text = "KLAIM CHEST", color = T.green, fn = function()
+    local r = claimChestRemote()
+    if not r then return "ClaimLobbyChest tidak ketemu" end
+    local ok, rew, prof = pcall(r.InvokeServer, r)
+    if not ok then return "Chest error: " .. tostring(rew) end
+    if type(prof) == "table" then for k, v in pairs(prof) do LWServer[k] = v end end
+    return (type(rew) == "number" and rew > 0) and ("Chest +" .. tostring(rew) .. " · Koin " .. tostring(LWServer.coins or "?")) or "Chest belum siap / butuh arg"
+  end },
+  { text = "GEM GRUP", color = T.pink, fn = function()
+    local r = claimGroupRemote()
+    if not r then return "ClaimGroupGems tidak ketemu" end
+    local ok, st, prof = pcall(r.InvokeServer, r)
+    if not ok then return "GroupGems error: " .. tostring(st) end
+    if type(prof) == "table" then for k, v in pairs(prof) do LWServer[k] = v end end
+    return "GroupGems: " .. tostring(st)
+  end },
 })
 do
   local _, liveCard = brutalBox(pUp, UDim2.new(1, 0, 0, 66), T.card, 3, rowOrder(pUp))
@@ -3120,6 +3186,7 @@ unloadFn = destroy
 closeBtn.Activated:Connect(destroy)
 getgenv().__LW_HUB = { destroy = destroy, CFG = CFG, State = State, Logic = Logic }
 
+task.spawn(syncLWProfile)
 task.spawn(function()
   toast("scan map…")
   buildRegistries()
