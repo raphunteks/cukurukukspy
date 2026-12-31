@@ -1761,43 +1761,54 @@ local AP = {
   skippedBarrel = nil, liveSquad = 1, startSquad = 1, totalDPS = 10,
 }
 
--- Native Last Warzone runner helpers: locate anchored Soldier_T1 (PlayerAvatar=true) & drive ReplicatedStorage.CampaignSteer
+-- Native Last Warzone runner helpers: locate active on-track Soldier (skipping pooled Y <= -20!)
 getSquadRoot = function()
-  local cw = campaignWorld()
+  local cw = workspace:FindFirstChild("CampaignWorld")
   if cw then
-    local s1 = cw:FindFirstChild("Soldier_T1")
-    if s1 and s1:IsA("Model") then
-      local r = rootOf(s1)
-      if r and sane(r.Position) then return s1, s1:FindFirstChildOfClass("Humanoid"), r end
-    end
+    local bestM, bestH, bestR, bestScore = nil, nil, nil, -math.huge
     for _, ch in ipairs(cw:GetChildren()) do
-      if ch:IsA("Model") and ch:GetAttribute("PlayerAvatar") == true then
-        local r = rootOf(ch)
-        if r and sane(r.Position) then return ch, ch:FindFirstChildOfClass("Humanoid"), r end
+      if ch:IsA("Model") then
+        local isSol = string.match(ch.Name, "^Soldier_T%d+") ~= nil or ch:GetAttribute("PlayerAvatar") == true
+        if isSol then
+          local r = rootOf(ch)
+          if r and sane(r.Position) and r.Position.Y > -20 then
+            -- Strongly prefer active on-track soldiers (Z > 0.5) over lobby/pooled models
+            local score = (r.Position.Z > 0.5 and 10000 or 0) + (ch:GetAttribute("PlayerAvatar") == true and 500 or 0) + r.Position.Z
+            if score > bestScore then
+              bestM, bestH, bestR, bestScore = ch, ch:FindFirstChildOfClass("Humanoid"), r, score
+            end
+          end
+        end
       end
     end
+    if bestR then return bestM, bestH, bestR end
   end
   return character()
 end
 
 local function setSteerDir(dir)
   if AP.steerDir == dir then return end
-  AP.steerDir = dir
+  local fired = false
   local rs = game:GetService("ReplicatedStorage")
   local cs = rs:FindFirstChild("CampaignSteer")
   local actL = cs and cs:FindFirstChild("MoveLeft")
   local actR = cs and cs:FindFirstChild("MoveRight")
   if actL and actR then
-    pcall(function() actL:Fire(dir < 0) end)
-    pcall(function() actR:Fire(dir > 0) end)
-    return
+    local okL = pcall(function() actL:Fire(dir < 0) end)
+    local okR = pcall(function() actR:Fire(dir > 0) end)
+    if okL and okR then fired = true end
   end
+  -- Always mirror with VirtualInputManager A/D so steering works even if InputAction:Fire is blocked or disabled on mobile/executor
   local okV, vimSvc = pcall(game.GetService, game, "VirtualInputManager")
   if okV and vimSvc then
-    pcall(function()
+    local okK = pcall(function()
       vimSvc:SendKeyEvent(dir < 0, Enum.KeyCode.A, false, game)
       vimSvc:SendKeyEvent(dir > 0, Enum.KeyCode.D, false, game)
     end)
+    if okK then fired = true end
+  end
+  if fired or dir == 0 then
+    AP.steerDir = dir
   end
 end
 
@@ -1946,12 +1957,15 @@ local function apPlan()
     end
   end
 
-  -- Treat EVERY negative gate in the approaching row as an obstacle so dodging never steers into -N / ÷2
+  -- Treat negative gates in the approaching row as obstacles (keep least-bad gate open if all are negative)
   if gateRow then
     local baseCnt = cnt or 1
+    local hasPos = (best ~= nil and value >= baseCnt)
     for _, g in ipairs(gateRow) do
       if g.forward <= 30 and Logic.applyGate(g.op, g.n, baseCnt) < baseCnt then
-        table.insert(obs, { x = g.x, half = 3.5, forward = g.forward })
+        if hasPos or g ~= best then
+          table.insert(obs, { x = g.x, half = 3.5, forward = g.forward })
+        end
       end
     end
   end
