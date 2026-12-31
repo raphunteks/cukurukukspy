@@ -164,8 +164,12 @@ local CFG = {
   Claim = {
     interval = 60,
     items = {
-      -- Verified from GameClient (ReplicatedStorage.Remotes.ClaimLobbyChest & ClaimGroupGems)
-      { label = "Lobby Chest", remote = claimChestRemote, args = {} },
+      -- Verified from SimpleSpy: ClaimLobbyChest requires LWServer.chestReadyAt timestamp token!
+      { label = "Lobby Chest", remote = claimChestRemote, args = function()
+        if type(LWServer.chestReadyAt) ~= "number" then syncLWProfile() end
+        if type(LWServer.chestReadyAt) ~= "number" or os.time() < LWServer.chestReadyAt then return nil end
+        return { LWServer.chestReadyAt }
+      end },
       { label = "Group Gems",  remote = claimGroupRemote, args = {} },
     },
     codes = {},                 -- promo codes (tidak ada remote kode promo di GameClient)
@@ -1874,19 +1878,31 @@ local function tickClaim()
     if item.remote and now - (claimLast[item] or -math.huge) >= CFG.Claim.interval then
       local r = resolve(item.remote)
       if r then
-        claimLast[item] = now
         local args = item.args or {}
+        if type(args) == "function" then
+          local okA, resA = pcall(args)
+          if not okA or type(resA) ~= "table" then
+            claimLast[item] = now
+            lastClaimInfo = item.label .. ": belum siap (cooldown)"
+            continue
+          end
+          args = resA
+        end
+        claimLast[item] = now
         if r:IsA("RemoteFunction") then
-          local ok, res1, res2 = pcall(r.InvokeServer, r, table.unpack(args))
+          local ok, res1, res2, res3 = pcall(r.InvokeServer, r, table.unpack(args))
           if ok then
             if type(res2) == "table" then
               for k, v in pairs(res2) do LWServer[k] = v end
+              if type(LWServer.coins) == "number" then setHudMoney("Coins", LWServer.coins) end
+              if type(LWServer.diamonds) == "number" then setHudMoney("Diamonds", LWServer.diamonds) end
             end
             local claimed = (res1 == "OK") or (res1 == true) or (type(res1) == "number" and res1 > 0)
             if claimed then
               Stats.claims += 1
-              lastClaimInfo = "klaim " .. item.label .. " " .. os.date("%H:%M:%S")
-              notify("claim", "Hadiah diklaim", "**" .. item.label .. "** (" .. tostring(res1) .. ")", "money")
+              local extraTxt = (type(res3) == "number" and res3 > 1) and (" x" .. tostring(res3)) or ""
+              lastClaimInfo = "klaim " .. item.label .. " (+" .. tostring(res1) .. extraTxt .. ") " .. os.date("%H:%M:%S")
+              notify("claim", "Hadiah diklaim", "**" .. item.label .. "** (+" .. tostring(res1) .. extraTxt .. ")", "money")
             else
               lastClaimInfo = item.label .. ": " .. tostring(res1 or "cooldown")
             end
@@ -2889,8 +2905,9 @@ addButtons(pUp, {
     return ok and ("REV Lv" .. tostring(LWServer.revenueLevel or "?") .. " · Koin " .. tostring(LWServer.coins or "?")) or lastUpgradeInfo
   end },
   { text = "+PRAJURIT", color = T.cyan, fn = function()
-    local ok = buyItem({ label = "Prajurit", remote = buyUpgradeRemote, args = { "BonusSoldier", 0 } })
-    return ok and ("Prajurit +" .. tostring(LWServer.bonusSoldiers or "?") .. " · Gem " .. tostring(LWServer.diamonds or "?")) or lastUpgradeInfo
+    -- Verified from SimpleSpy: BuyUpgrade:InvokeServer("BonusSoldier", 2) (costs 2 Diamonds/Gems!)
+    local ok = buyItem({ label = "Prajurit", remote = buyUpgradeRemote, args = { "BonusSoldier", 2 } })
+    return ok and ("Prajurit +" .. tostring(LWServer.bonusSoldiers or "?") .. "/4 · Gem " .. tostring(LWServer.diamonds or "?")) or lastUpgradeInfo
   end },
 })
 addButtons(pUp, {
@@ -2899,6 +2916,24 @@ addButtons(pUp, {
     return ok and ("Sinkron OK · Koin " .. tostring(LWServer.coins)) or "Gagal sync GetState"
   end },
   { text = "BUKA CHEST", color = T.green, fn = function()
+    -- Verified from SimpleSpy: ClaimLobbyChest:InvokeServer(LWServer.chestReadyAt) -> returns (coinsReward, profileTable, tierMult)
+    if type(LWServer.chestReadyAt) ~= "number" then syncLWProfile() end
+    local r = claimChestRemote()
+    if r and type(LWServer.chestReadyAt) == "number" then
+      local rem = LWServer.chestReadyAt - os.time()
+      if rem > 0 then return "Chest cooldown: " .. fmtDuration(rem) end
+      local ok, rew, prof, mult = pcall(r.InvokeServer, r, LWServer.chestReadyAt)
+      if not ok then return "Chest error: " .. tostring(rew) end
+      if type(prof) == "table" then
+        for k, v in pairs(prof) do LWServer[k] = v end
+        if type(LWServer.coins) == "number" then setHudMoney("Coins", LWServer.coins) end
+        if type(LWServer.diamonds) == "number" then setHudMoney("Diamonds", LWServer.diamonds) end
+      end
+      if type(rew) == "number" and rew > 0 then
+        return string.format("Chest +%d koin (x%s) · Koin %s", rew, tostring(mult or 1), tostring(LWServer.coins or "?"))
+      end
+    end
+    -- Fallback: lobby ProximityPrompt
     local cw = campaignWorld()
     local tr = cw and cw:FindFirstChild("Track")
     local ls = tr and tr:FindFirstChild("LobbyScenery")
@@ -2908,14 +2943,9 @@ addButtons(pUp, {
       pcall(fireproximityprompt, pr)
       task.wait(0.4)
       syncLWProfile()
-      return "Prompt Peti Gratis dipicu · Koin " .. tostring(LWServer.coins or readHudMoney("Coins") or "?")
+      return "Prompt Peti Gratis dipicu · Koin " .. tostring(LWServer.coins or "?")
     end
-    local r = claimChestRemote()
-    if not r then return "ClaimLobbyChest tidak ketemu" end
-    local ok, rew, prof = pcall(r.InvokeServer, r)
-    if not ok then return "Chest error: " .. tostring(rew) end
-    if type(prof) == "table" then for k, v in pairs(prof) do LWServer[k] = v end end
-    return (type(rew) == "number" and rew > 0) and ("Chest +" .. tostring(rew) .. " · Koin " .. tostring(LWServer.coins or "?")) or "Chest belum siap"
+    return "Chest belum siap"
   end },
   { text = "3 GEM LOBBY", color = T.cyan, fn = function()
     local cw = campaignWorld()

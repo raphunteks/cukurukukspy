@@ -134,23 +134,31 @@ end
 function LW.buy(statName, arg2)
   local rem = getRemote("BuyUpgrade")
   if not rem then warn("[LW_Snippets] BuyUpgrade remote tidak ditemukan") return false, "missing_remote" end
-  local ok, resOk, msg, data = pcall(rem.InvokeServer, rem, statName, arg2 or 0)
+  local defaultArg2 = (statName == "BonusSoldier") and 2 or 0
+  local ok, resOk, msg, data = pcall(rem.InvokeServer, rem, statName, arg2 ~= nil and arg2 or defaultArg2)
   if not ok then warn("[LW_Snippets] BuyUpgrade error:", resOk) return false, resOk end
   mergeProfile(data)
-  print(string.format("[LW_Snippets] BuyUpgrade(%s) => ok=%s msg=%s | Coins=%s",
-    tostring(statName), tostring(resOk), tostring(msg), tostring(LW.profile.coins)))
+  print(string.format("[LW_Snippets] BuyUpgrade(%s, %s) => ok=%s msg=%s | Coins=%s Gems=%s",
+    tostring(statName), tostring(arg2 ~= nil and arg2 or defaultArg2), tostring(resOk), tostring(msg),
+    tostring(LW.profile.coins), tostring(LW.profile.diamonds)))
   return resOk == true, msg, LW.profile
 end
 
 function LW.claimChest(arg)
   local rem = getRemote("ClaimLobbyChest")
   if not rem then warn("[LW_Snippets] ClaimLobbyChest tidak ditemukan") return 0 end
-  local ok, reward, prof, extra = pcall(rem.InvokeServer, rem, arg)
+  local token = arg or LW.profile.chestReadyAt
+  if type(token) ~= "number" then
+    LW.sync()
+    token = LW.profile.chestReadyAt
+  end
+  if type(token) ~= "number" then warn("[LW_Snippets] chestReadyAt tidak tersedia") return 0 end
+  local ok, reward, prof, mult = pcall(rem.InvokeServer, rem, token)
   if not ok then warn("[LW_Snippets] ClaimLobbyChest error:", reward) return 0 end
   mergeProfile(prof)
-  print(string.format("[LW_Snippets] ClaimLobbyChest => reward=%s extra=%s | Coins=%s",
-    tostring(reward), tostring(extra), tostring(LW.profile.coins)))
-  return reward, LW.profile
+  print(string.format("[LW_Snippets] ClaimLobbyChest(%s) => +%s koin (x%s) | Coins=%s | NextReady=%s",
+    tostring(token), tostring(reward), tostring(mult or 1), tostring(LW.profile.coins), tostring(LW.profile.chestReadyAt)))
+  return reward, LW.profile, mult
 end
 
 function LW.claimGroupGems()
@@ -213,11 +221,14 @@ local function buildLuaSnippetText()
     'local okDmg, msgDmg, profDmg   = Remotes:WaitForChild("BuyUpgrade"):InvokeServer("Damage", 0)',
     'local okRate, msgRate, profR   = Remotes:WaitForChild("BuyUpgrade"):InvokeServer("FireRate", 0)',
     'local okRev, msgRev, profRev   = Remotes:WaitForChild("BuyUpgrade"):InvokeServer("Revenue", 0)',
-    'local okSol, msgSol, profSol   = Remotes:WaitForChild("BuyUpgrade"):InvokeServer("BonusSoldier", 0)',
+    'local okSol, msgSol, profSol   = Remotes:WaitForChild("BuyUpgrade"):InvokeServer("BonusSoldier", 2)',
     "",
-    "-- 3. Klaim Chest & Group Gems",
-    'local chestReward, chestProf   = Remotes:WaitForChild("ClaimLobbyChest"):InvokeServer()',
+    "-- 3. Klaim Chest (wajib kirim state.chestReadyAt!) & Group Gems",
+    'local chestReward, chestProf, chestMult = Remotes:WaitForChild("ClaimLobbyChest"):InvokeServer(state.chestReadyAt)',
     'local grpStatus, grpProf       = Remotes:WaitForChild("ClaimGroupGems"):InvokeServer()',
+    "",
+    "-- 4. Mulai Campaign Run (runId = lastRunId + 1, level = selectedLevel)",
+    'Remotes:WaitForChild("BeginCampaignRun"):FireServer((state.lastRunId or 0) + 1, state.selectedLevel or state.level or 1)',
     "",
     "-- 4. Trigger ProximityPrompt Lobby (Peti Gratis & 3 Permata Gratis)",
     'local cw = workspace:WaitForChild("CampaignWorld")',
