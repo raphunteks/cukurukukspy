@@ -29,6 +29,7 @@ local TARGET_PLACE_ID = 80903798759215
 local HAS_FIREPROMPT  = typeof(fireproximityprompt) == "function"
 
 local C = {
+	configVer          = 25,
 	uiTheme            = "light",   -- "light" (Blue-Cyan Soft Light) | "dark" (Blue-Cyan Soft Dark)
 	uiFont             = "fredoka", -- "fredoka" | "gotham" | "nunito" | "ubuntu" | "source" | "code"
 	autoMinigameRepair = true,      -- DEFAULT ON: otomatis selesaikan semua 8 minigame RepairScreen (Pipa/Lampu/Kabel/Toilet/Kecoa/Dipan/Kunci/WiFi)
@@ -166,7 +167,10 @@ local ST = {
 	lastScamScan       = 0,
 	lastPerbaikiFire   = 0,
 	lastTagihStep      = 0,
+	lastModalOpen      = false,
+	lastModalClosedAt  = 0,
 	repairScreenAt     = 0,
+	handledRepairScr   = nil,
 	repairCooldown     = {},
 	cleanCooldown      = {},
 	tagihCooldown      = {},
@@ -304,8 +308,14 @@ function F.loadConfig()
 	if type(data.promptRange) == "number" then C.promptRange = math.clamp(math.floor(data.promptRange), 8, 45) end
 	if type(data.buyLot) == "number" then C.buyLot = math.clamp(math.floor(data.buyLot), 1, 9) end
 	if data.repairDelay == 1.15 or data.repairDelay == 1.25 or data.repairDelay == 1.8 then C.repairDelay = data.repairDelay else C.repairDelay = 1.25 end
-	if type(data.autoMinigameRepair) == "boolean" then C.autoMinigameRepair = data.autoMinigameRepair else C.autoMinigameRepair = true end
-	if type(data.autoRepair) == "boolean" then C.autoRepair = data.autoRepair else C.autoRepair = true end
+	if tonumber(data.configVer) and tonumber(data.configVer) >= 25 then
+		if type(data.autoMinigameRepair) == "boolean" then C.autoMinigameRepair = data.autoMinigameRepair end
+		if type(data.autoRepair) == "boolean" then C.autoRepair = data.autoRepair end
+	else
+		-- Migrasi sekali dari config < v2.5 agar Auto Minigame & Auto Repair langsung DEFAULT ON!
+		C.configVer = 25; C.autoMinigameRepair = true; C.autoRepair = true
+		F.saveConfig()
+	end
 	if type(data.autoTpAction) == "boolean" then C.autoTpAction = data.autoTpAction else C.autoTpAction = true end
 	if type(data.scamDetector) == "boolean" then C.scamDetector = data.scamDetector else C.scamDetector = true end
 	-- Toggle berisiko (buy/tp/prompt/evict/clean/tagih) mulai OFF saat reload demi keamanan
@@ -947,14 +957,18 @@ function F.teleportMyRoom(roomId)
 	return F.teleportTo(pos, ("Depan Pintu R%d (L%d)"):format(rid, lotId))
 end
 
+local function isGuiNodeVisible(inst)
+	return inst ~= nil and inst.Parent ~= nil and (not inst:IsA("GuiObject") or inst.Visible)
+end
+
 function F.isManualModalOpen()
 	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	local jk = pg and pg:FindFirstChild("JuraganKost")
 	local canvas = jk and (jk:FindFirstChild("Canvas") or jk)
 	if not canvas then return false end
-	return canvas:FindFirstChild("PayScreen") ~= nil
-		or canvas:FindFirstChild("CheckScreen") ~= nil
-		or canvas:FindFirstChild("Receipt") ~= nil
+	return isGuiNodeVisible(canvas:FindFirstChild("PayScreen"))
+		or isGuiNodeVisible(canvas:FindFirstChild("CheckScreen"))
+		or isGuiNodeVisible(canvas:FindFirstChild("Receipt"))
 end
 
 function F.runNearPos(targetPos, label, fn)
@@ -987,28 +1001,31 @@ function F.getOpenRepairScreen()
 	local jk = pg and pg:FindFirstChild("JuraganKost")
 	local canvas = jk and (jk:FindFirstChild("Canvas") or jk)
 	local rs = canvas and canvas:FindFirstChild("RepairScreen")
-	if rs and rs.Parent then return rs end
+	if isGuiNodeVisible(rs) then return rs end
 	return nil
 end
 
 function F.closeRepairScreenCleanly(rs)
-	if not (rs and rs.Parent) then return false end
-	-- Klik tombol "Nanti" secara bersih lewat semua sinyal tombol agar Client.Main keluar dari Repairs.run() & membuka kunci v_u_39 / TouchControls!
+	if not isGuiNodeVisible(rs) then return true end
+	-- Klik tombol "Nanti" secara bersih: cek getconnections dulu baru firesignal agar tidak berhenti di sinyal kosong!
 	local okD, desc = pcall(rs.GetDescendants, rs)
 	if not (okD and type(desc) == "table") then return false end
 	local sigNames = { "Activated", "MouseButton1Click", "MouseButton1Down" }
 	for _, o in ipairs(desc) do
-		if o:IsA("TextButton") then
-			local okT, txt = pcall(function() return string.lower(tostring(o.Text or "")) end)
-			if okT and (txt == "nanti" or string.find(txt, "tutup", 1, true) or string.find(txt, "batal", 1, true)) then
+		if o:IsA("GuiButton") then
+			local txt = ""
+			if o:IsA("TextButton") then
+				txt = string.lower(tostring(select(2, pcall(function() return o.Text end)) or ""))
+			else
+				local lbl = o:FindFirstChildOfClass("TextLabel")
+				if lbl then txt = string.lower(tostring(select(2, pcall(function() return lbl.Text end)) or "")) end
+			end
+			if txt == "nanti" or string.find(txt, "tutup", 1, true) or string.find(txt, "batal", 1, true) then
 				local fired = false
-				for _, sn in ipairs(sigNames) do
-					local okS, sig = pcall(function() return o[sn] end)
-					if okS and sig then
-						if typeof(firesignal) == "function" then
-							if pcall(firesignal, sig) then fired = true end
-						end
-						if typeof(getconnections) == "function" then
+				if typeof(getconnections) == "function" then
+					for _, sn in ipairs(sigNames) do
+						local okS, sig = pcall(function() return o[sn] end)
+						if okS and sig then
 							local okC, conns = pcall(getconnections, sig)
 							if okC and type(conns) == "table" and #conns > 0 then
 								for _, c in ipairs(conns) do pcall(function() c:Fire() end) end
@@ -1017,7 +1034,14 @@ function F.closeRepairScreenCleanly(rs)
 						end
 					end
 				end
-				if fired then return true end
+				if not fired and typeof(firesignal) == "function" then
+					for _, sn in ipairs(sigNames) do
+						local okS, sig = pcall(function() return o[sn] end)
+						if okS and sig then pcall(firesignal, sig) end
+					end
+				end
+				task.wait(0.12)
+				return not F.getOpenRepairScreen()
 			end
 		end
 	end
@@ -1125,6 +1149,7 @@ function F.finishOpenRepairScreen(manualClick)
 		if manualClick then F.notify("Minigame Repair", "Tidak ada layar RepairScreen terbuka saat ini.", 2.5) end
 		return false
 	end
+	if not manualClick and ST.handledRepairScr == rs then return false end
 	local waitNeed = F.getMinRepairWait()
 	local elapsed = (ST.repairScreenAt > 0) and (os.clock() - ST.repairScreenAt) or 0
 	if elapsed < waitNeed then
@@ -1132,10 +1157,11 @@ function F.finishOpenRepairScreen(manualClick)
 	end
 	local r2 = F.invokeKost("Repair")
 	if type(r2) == "table" then
+		ST.handledRepairScr = rs
 		local closed = F.closeRepairScreenCleanly(rs)
 		local msg = ("Minigame Repair SELESAI! +%s%s"):format(
 			F.formatRp(r2.Tip or 0),
-			closed and " (layar ditutup)" or " — klik 'Nanti' untuk tutup layar"
+			closed and " (layar ditutup)" or " — tap 'Nanti' untuk tutup layar"
 		)
 		F.pushLog(msg)
 		F.notify("Auto Repair Sukses", msg, 3)
@@ -1145,6 +1171,8 @@ function F.finishOpenRepairScreen(manualClick)
 	if manualClick then
 		F.pushLog("Invoke Repair pada layar aktif ditolak server (mungkin sudah selesai / belum RepairStart).")
 		F.notify("Minigame Repair", "Server menolak Repair (coba klik Nanti lalu pakai Perbaiki Semua).", 3)
+	else
+		ST.handledRepairScr = rs
 	end
 	return false
 end
@@ -1592,8 +1620,9 @@ function F.stepRemoteAutomations(now)
 				if F.buyNextRoom(C.buyLot, true) then return end
 			end
 
-			-- 7. Auto TP + Buka Tagihan Sewa (jeda otomatis saat PayScreen/CheckScreen/Receipt/RepairScreen terbuka)
-			if C.autoTpTagih and not F.isManualModalOpen() and not F.getOpenRepairScreen() and (os.clock() - ST.lastTagihStep) >= 2.2 then
+			-- 7. Auto TP + Buka Tagihan Sewa (jeda otomatis saat PayScreen/CheckScreen/Receipt/RepairScreen terbuka + grace 1.8d setelah tutup)
+			if C.autoTpTagih and not F.isManualModalOpen() and not F.getOpenRepairScreen()
+				and (os.clock() - ST.lastModalClosedAt) >= 1.8 and (os.clock() - ST.lastTagihStep) >= 2.2 then
 				if type(st.Rooms) == "table" then
 					local dueIds = {}
 					local tNow = os.clock()
@@ -1620,7 +1649,7 @@ end
 
 function F.stepAutomation(now)
 	if not ST.alive then return end
-	if C.autoPrompt and HAS_FIREPROMPT and (now - ST.lastPromptAction) >= C.promptDelay then
+	if C.autoPrompt and HAS_FIREPROMPT and not F.isManualModalOpen() and not F.getOpenRepairScreen() and (now - ST.lastPromptAction) >= C.promptDelay then
 		local near = F.findNearbyPrompts(C.promptRange)
 		if #near > 0 then
 			ST.lastPromptAction = now
@@ -1647,12 +1676,17 @@ function F.stepAutomation(now)
 			F.teleportTo(tPos, "Sampah Plot")
 		end
 	end
-	-- Pantau waktu munculnya layar RepairScreen agar MinTime.Repair (1.0s) selalu terpenuhi
-	if F.getOpenRepairScreen() then
+	-- Pantau layar RepairScreen & transisi modal (grace 1.8d setelah tutup modal + reset handledRepairScr)
+	local rsNow = F.getOpenRepairScreen()
+	if rsNow then
 		if ST.repairScreenAt == 0 then ST.repairScreenAt = now end
 	else
 		ST.repairScreenAt = 0
+		ST.handledRepairScr = nil
 	end
+	local modalNow = F.isManualModalOpen() or (rsNow ~= nil)
+	if ST.lastModalOpen and not modalNow then ST.lastModalClosedAt = now end
+	ST.lastModalOpen = modalNow
 	F.stepRemoteAutomations(now)
 	pcall(F.scanActiveChallengeGui, now)
 end
