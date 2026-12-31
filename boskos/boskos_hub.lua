@@ -1,18 +1,13 @@
 --==========================================================
---  boskos_hub.lua (v2.2 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v2.3 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
---  100% Berbasis Dump Nyata + Client.Main Protocol Verified:
---    + Live State Resmi via KostRequest:InvokeServer("State") + KostChanged.OnClientEvent (Cash, Level, Rep, Streak, Waiting, Errands, Rooms, Lots, Trash, Groups, Thief)
---    + Live Alert Bar (Tamu KTP di Gerbang, Paket/Errands, Kamar Rusak, Tagihan, Sampah, Maling)
---    + Teleport Kamar Dinamis (HANYA kamar yg dimiliki, badge ISI/KSG/TAGIH/USIR!/RUSAK!) + Quick-TP Gerbang/Rak Paket/Tagih/Rusak
---    + 6 Auto Remote Verified + 1-Klik Batch (PERBAIKI SEMUA RUSAK, SAPU SEMUA SAMPAH) + Jeda Repair (0.2s/0.8s/1.5s):
---        1. Auto Buy Kamar Kos ("Open", {Lot=lotId}) + 1-Klik Beli Kamar Berikutnya
---        2. Auto Sapu Sampah ("Clean", {Slot=slotId}) -> +Rp5RB instan
---        3. Auto Perbaiki Kerusakan ("RepairStart" -> "Repair") -> bypass semua 8 minigame perbaikan + Tip
---        4. Auto Nimbrung Hangout ("Join", {Group=groupId}) -> naikkan betah penghuni
---        5. Auto Usir Penunggak ("Evict", {Room=roomId})
---        6. Auto Tangkap Maling ("Catch") saat state.Thief aktif
---    + Kalkulator Top 6 ROI Upgrade + Exporter BK_Protocol.json & Full GUI Dumper (BK_GuiDump.txt)
+--  100% Berbasis Dump Nyata (27 Modul Shared + liveState + Client.Main Protocol Verified):
+--    + Live State Resmi via KostRequest:InvokeServer("State") + KostChanged.OnClientEvent (Multi-Lot Rooms, Exact Rent/Bill, Passes.Ganda 2x, Errands, Streak)
+--    + LIVE SCANNER ANTI-PENIPU (HUD Pasif, 0 tebakan remote): deteksi otomatis aset/teks palsu di PayScreen & CheckScreen (ktp_dasar_typo, lambang_palsu, ktp_uv_palsu, uang_uv_palsu, KARTU MAINAN, FOTOKOPI, Cerita Odd) + info MinTime resmi!
+--    + FIX MinTime.Repair=1s (Shared.Config.Balance): Auto Repair & 1-Klik PERBAIKI SEMUA RUSAK pakai jeda >= 1.1s (default 1.2s) -> bypass 100% semua 8 minigame (Kabel, Dipan, Kunci, Pipa, Pompa Toilet, Kecoa, Lampu, WiFi)!
+--    + Quick-TP Prioritas: Gerbang (KTP), Rak Paket, Kamar Paket, Bin Penuh, Kamar Tagih, Kamar Rusak + Grid Dinamis Kamar Milikmu
+--    + 6 Auto Remote Verified (OFF default): Open, Clean, RepairStart->Repair, Join, Evict, Catch + 1-Klik Batch
+--    + Kalkulator Top 6 ROI Upgrade (Multi-Lot + Passes.Ganda 2x) + Exporter BK_Protocol.json & Full GUI Dumper
 --    + Standar AXAHUB V3 (AGENTS.md): PlayerGui, .Activated, Blue-Cyan Light/Dark, 6 Font, <200 locals, Tanpa Anti-AFK
 --==========================================================
 
@@ -46,7 +41,8 @@ local C = {
 	autoEvict    = false,
 	autoCatch    = false,
 	buyLot       = 1,
-	repairDelay  = 0.8,
+	repairDelay  = 1.2,      -- Shared.Config.Balance.MinTime.Repair = 1.0s (wajib >= 1.1s agar 100% diterima server!)
+	scamDetector = true,     -- Passive read-only HUD Scanner di PayScreen & CheckScreen (tidak kirim remote apapun)
 	promptRange  = 22,
 	promptDelay  = 0.25,
 }
@@ -157,10 +153,15 @@ local ST = {
 	cfgRooms           = nil,
 	cfgStaff           = nil,
 	cfgLayout          = nil,
+	cfgBalance         = nil,
+	cfgApplicants      = nil,
+	cfgImages          = nil,
+	oddPhrases         = {},
 	srvState           = nil,
 	rpcBusy            = false,
 	lastRpcStep        = 0,
 	lastBuyRoomTs      = 0,
+	lastScamScan       = 0,
 	lastHangoutById    = {},
 	lastRoomBtnSig     = "",
 	changedEvents      = {},
@@ -294,7 +295,8 @@ function F.loadConfig()
 	if type(data.uiFont) == "string" and FONT_PRESETS[data.uiFont] then C.uiFont = data.uiFont end
 	if type(data.promptRange) == "number" then C.promptRange = math.clamp(math.floor(data.promptRange), 8, 45) end
 	if type(data.buyLot) == "number" then C.buyLot = math.clamp(math.floor(data.buyLot), 1, 9) end
-	if data.repairDelay == 0.2 or data.repairDelay == 0.8 or data.repairDelay == 1.5 then C.repairDelay = data.repairDelay end
+	if data.repairDelay == 1.1 or data.repairDelay == 1.2 or data.repairDelay == 1.8 then C.repairDelay = data.repairDelay else C.repairDelay = 1.2 end
+	if type(data.scamDetector) == "boolean" then C.scamDetector = data.scamDetector end
 	-- Semua toggle otomasi mulai OFF saat reload demi keamanan
 	C.autoPrompt = false; C.autoTpTrash = false; C.autoBuyRoom = false
 	C.autoClean = false; C.autoRepair = false; C.autoHangout = false
@@ -392,8 +394,29 @@ function F.initGameBindings()
 		ST.cfgLayout = F.safeRequire(shared:FindFirstChild("KostLayout"))
 		local cfgF = shared:FindFirstChild("Config")
 		if cfgF then
-			ST.cfgRooms = F.safeRequire(cfgF:FindFirstChild("Rooms"))
-			ST.cfgStaff = F.safeRequire(cfgF:FindFirstChild("Staff"))
+			ST.cfgRooms      = F.safeRequire(cfgF:FindFirstChild("Rooms"))
+			ST.cfgStaff      = F.safeRequire(cfgF:FindFirstChild("Staff"))
+			ST.cfgBalance    = F.safeRequire(cfgF:FindFirstChild("Balance"))
+			ST.cfgApplicants = F.safeRequire(cfgF:FindFirstChild("Applicants"))
+			ST.cfgImages     = F.safeRequire(cfgF:FindFirstChild("Images"))
+		end
+	end
+	-- Bangun indeks frasa cerita palsu (Odd) dari Shared.Config.Applicants untuk Scanner Anti-Penipu
+	table.clear(ST.oddPhrases)
+	if type(ST.cfgApplicants) == "table" then
+		local mv = ST.cfgApplicants.Move
+		if type(mv) == "table" and type(mv.Odd) == "table" then
+			for _, s in pairs(mv.Odd) do if type(s) == "string" and #s >= 8 then ST.oddPhrases[string.lower(s)] = true end end
+		end
+		if type(ST.cfgApplicants.Jobs) == "table" then
+			for _, jb in pairs(ST.cfgApplicants.Jobs) do
+				if type(jb) == "table" then
+					local w2 = type(jb.Work) == "table" and (jb.Work[2] or jb.Work["2"])
+					local h2 = type(jb.Hours) == "table" and (jb.Hours[2] or jb.Hours["2"])
+					if type(w2) == "string" and #w2 >= 8 then ST.oddPhrases[string.lower(w2)] = true end
+					if type(h2) == "string" and #h2 >= 8 then ST.oddPhrases[string.lower(h2)] = true end
+				end
+			end
 		end
 	end
 
@@ -609,7 +632,69 @@ function F.readMyKostSnapshot()
 		end
 	end
 
-	-- Hitung Top 6 Upgrade ROI Terbaik (Balik Modal Tercepat: Cost / GainPerCycle)
+	-- Prioritaskan ST.srvState (Multi-Lot resmi, exact Rent/Bill, Passes.Ganda 2x) bila sudah tersinkron
+	local st = ST.srvState
+	local gandaMult = (st and type(st.Passes) == "table" and st.Passes.Ganda == true) and 2 or 1
+	snap.ganda = (gandaMult == 2)
+	snap.dueBillTotal = 0
+
+	if st and type(st.Facilities) == "table" then
+		for fk, fv in pairs(st.Facilities) do
+			if fv == true then snap.facilities[fk] = true end
+		end
+		local facMult = 1.0
+		for _, fDef in ipairs(facs) do
+			if snap.facilities[fDef.Key] and tonumber(fDef.Bonus) then facMult += tonumber(fDef.Bonus) end
+		end
+		snap.facBonusPct = math.floor((facMult - 1) * 100 + 0.5)
+	end
+
+	if st and type(st.Rooms) == "table" and next(st.Rooms) ~= nil then
+		table.clear(snap.rooms)
+		snap.occupiedRooms = 0
+		snap.estRentPerCycle = 0
+		local facMultNow = 1 + (snap.facBonusPct / 100)
+		for idKey, rm in pairs(st.Rooms) do
+			local rid = tonumber(type(rm) == "table" and rm.Id or idKey)
+			if rid and type(rm) == "table" then
+				local lvls = {}
+				local itMap = type(rm.Items) == "table" and rm.Items or {}
+				for idxItem, itemDef in ipairs(items) do
+					lvls[idxItem] = tonumber(itMap[itemDef.Key]) or 0
+				end
+				local ten = type(rm.Tenant) == "table" and rm.Tenant or nil
+				local srvRent = tonumber(rm.Rent) or baseRent
+				local effRent = math.floor(srvRent * facMultNow * gandaMult + 0.5)
+				table.insert(snap.rooms, {
+					id = rid, levels = lvls,
+					tenantId = ten and tostring(ten.Name or "ISI") or nil,
+					rent = effRent,
+					bill = tonumber(rm.Bill) or srvRent,
+					due = ten and ten.Due == true or false,
+					broken = ten and ten.Broken == true or false,
+					happy = ten and tonumber(ten.Happy) or nil,
+				})
+				if ten then
+					snap.occupiedRooms += 1
+					snap.estRentPerCycle += effRent
+					if ten.Due then snap.dueBillTotal += math.floor((tonumber(rm.Bill) or srvRent) * gandaMult + 0.5) end
+				end
+			end
+		end
+		table.sort(snap.rooms, function(a, b) return a.id < b.id end)
+	end
+
+	if st and type(st.Staff) == "table" and next(st.Staff) ~= nil then
+		table.clear(snap.staffList)
+		for stKey, info in pairs(st.Staff) do
+			if type(info) == "table" and info.On ~= false and (tonumber(info.Count) or 1) > 0 then
+				table.insert(snap.staffList, tostring(stKey))
+			end
+		end
+		table.sort(snap.staffList)
+	end
+
+	-- Hitung Top 6 Upgrade ROI Terbaik (Balik Modal Tercepat: Cost / GainPerCycle, ikut Passes.Ganda 2x)
 	local roiList = {}
 	local facMultNow = 1 + (snap.facBonusPct / 100)
 	for _, rm in ipairs(snap.rooms) do
@@ -621,7 +706,7 @@ function F.readMyKostSnapshot()
 			local nxtDef = lvTbl and (lvTbl[nextLv] or lvTbl[tostring(nextLv)]) or nil
 			if nxtDef then
 				local cost = tonumber(nxtDef.Cost) or 0
-				local gain = ((tonumber(nxtDef.Rent) or 0) - (curDef and (tonumber(curDef.Rent) or 0) or 0)) * facMultNow
+				local gain = ((tonumber(nxtDef.Rent) or 0) - (curDef and (tonumber(curDef.Rent) or 0) or 0)) * facMultNow * gandaMult
 				if cost > 0 and gain > 0 then
 					table.insert(roiList, {
 						label = ("R%d • %s Lv%d (%s)"):format(rm.id, itemDef.Key, nextLv, tostring(nxtDef.Name or "")),
@@ -641,6 +726,33 @@ function F.readMyKostSnapshot()
 						cost = fDef.Cost, gain = math.floor(gain + 0.5), cycles = fDef.Cost / gain,
 					})
 				end
+			end
+		end
+	end
+	-- Hitung ROI Upgrade Parkiran bila ada penghuni bawa Mobil/Motor yang belum terparkir
+	if st and type(st.Rooms) == "table" and type(st.Lots) == "table" and ST.cfgRooms and type(ST.cfgRooms.Parking) == "table" then
+		local unpMobil, unpMotor = 0, 0
+		for _, rm in pairs(st.Rooms) do
+			local ten = type(rm) == "table" and type(rm.Tenant) == "table" and rm.Tenant or nil
+			if ten and not ten.Parked then
+				if ten.Vehicle == "Mobil" then unpMobil += 1 elseif ten.Vehicle == "Motor" then unpMotor += 1 end
+			end
+		end
+		local lot1St = st.Lots[1] or st.Lots["1"]
+		local curPk = tonumber(lot1St and lot1St.Parking) or snap.parking or 0
+		local pTbl = ST.cfgRooms.Parking
+		local curDef = pTbl[curPk] or pTbl[tostring(curPk)]
+		local nxtDef = pTbl[curPk + 1] or pTbl[tostring(curPk + 1)]
+		if nxtDef and (unpMobil > 0 or unpMotor > 0) then
+			local addMob = math.max(0, (tonumber(nxtDef.Mobil) or 0) - (curDef and (tonumber(curDef.Mobil) or 0) or 0))
+			local addMot = math.max(0, (tonumber(nxtDef.Motor) or 0) - (curDef and (tonumber(curDef.Motor) or 0) or 0))
+			local pkGain = (math.min(unpMobil, addMob) * 150000 + math.min(unpMotor, addMot) * 50000) * facMultNow * gandaMult
+			local pkCost = tonumber(nxtDef.Cost) or 0
+			if pkCost > 0 and pkGain > 0 then
+				table.insert(roiList, {
+					label = ("Parkiran Lot1 -> Lv%d (+%d Mobil/+%d Motor)"):format(curPk + 1, addMob, addMot),
+					cost = pkCost, gain = math.floor(pkGain + 0.5), cycles = pkCost / pkGain,
+				})
 			end
 		end
 	end
@@ -857,10 +969,16 @@ function F.findNearbyPrompts(maxRange)
 		else
 			local okE, enabled = pcall(function() return inst.Enabled end)
 			if okE and enabled then
-				local pos = F.getPromptWorldPos(inst)
-				if pos then
-					local d = (pos - rPos).Magnitude
-					if d <= maxRange then table.insert(found, { inst = inst, dist = d }) end
+				local actLo = string.lower(tostring(select(2, pcall(function() return inst.ActionText end)) or ""))
+				local skipUnsafe = string.find(actLo, "bangun", 1, true)
+					or string.find(actLo, "upgrade", 1, true)
+					or string.find(actLo, "gabung", 1, true)
+				if not skipUnsafe then
+					local pos = F.getPromptWorldPos(inst)
+					if pos then
+						local d = (pos - rPos).Magnitude
+						if d <= maxRange then table.insert(found, { inst = inst, dist = d }) end
+					end
 				end
 			end
 		end
@@ -892,7 +1010,13 @@ function F.getErrandCounts(st)
 	end
 	local er = type(st) == "table" and type(st.Errands) == "table" and st.Errands or nil
 	local p = er and cnt(er.Packages) or 0
-	local d = er and cnt(er.Dump) or 0
+	local d = 0
+	if er and type(er.Dump) == "table" then
+		for _, dm in pairs(er.Dump) do
+			if type(dm) == "table" and tonumber(dm.Count) then d += tonumber(dm.Count)
+			elseif dm ~= false and dm ~= nil then d += 1 end
+		end
+	end
 	local b = er and cnt(er.Bins) or 0
 	return p, d, b, (p + d + b)
 end
@@ -920,6 +1044,95 @@ function F.getActiveTrashSlots(st)
 	return list
 end
 
+function F.getErrandDetails(st)
+	local er = type(st) == "table" and type(st.Errands) == "table" and st.Errands or nil
+	local pkgRoom, binRoom, carryTxt = nil, nil, nil
+	if er then
+		if type(er.Packages) == "table" then
+			for _, pk in pairs(er.Packages) do
+				if type(pk) == "table" and tonumber(pk.Room) then pkgRoom = tonumber(pk.Room); break end
+			end
+		end
+		if type(er.Bins) == "table" then
+			for _, b in pairs(er.Bins) do
+				local rn = tonumber(type(b) == "table" and (b.Room or b.Id) or b)
+				if rn then binRoom = rn; break end
+			end
+		end
+		if type(er.Carry) == "table" and er.Carry.Kind then
+			carryTxt = ("%s(%s)"):format(tostring(er.Carry.Kind), tostring(er.Carry.Count or 1))
+		end
+	end
+	return pkgRoom, binRoom, carryTxt
+end
+
+-- PASSIVE LIVE SCAM DETECTOR (100% Ground-Truth Shared.Config.Images & Applicants; 0 remote dikirim!)
+function F.scanActiveChallengeGui(now)
+	if not (UI.scamBanner and UI.scamBanner.Parent) then return end
+	if not C.scamDetector then UI.scamBanner.Visible = false; return end
+	if (now - ST.lastScamScan) < 0.45 then return end
+	ST.lastScamScan = now
+
+	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	local jk = pg and pg:FindFirstChild("JuraganKost")
+	local canvas = jk and (jk:FindFirstChild("Canvas") or jk)
+	local target = canvas and (canvas:FindFirstChild("PayScreen") or canvas:FindFirstChild("CheckScreen"))
+	if not (target and target.Parent) then
+		UI.scamBanner.Visible = false
+		return
+	end
+
+	local imgCfg = ST.cfgImages or {}
+	local badIds = {
+		[tostring(imgCfg.ktp_dasar_typo or 81065622591150)] = "TYPO JUDUL 'PENGHUMI'",
+		[tostring(imgCfg.lambang_palsu  or 106428949259296)] = "LAMBANG RUMAH PALSU",
+		[tostring(imgCfg.ktp_uv_palsu   or 85916799400515)]  = "KTP UV FOTOKOPI",
+		[tostring(imgCfg.uang_uv_palsu  or 102976387225152)] = "UANG UV FOTOKOPI",
+	}
+	local hits, seenHit = {}, {}
+	local function addHit(msg)
+		if not seenHit[msg] then seenHit[msg] = true; table.insert(hits, msg) end
+	end
+
+	local okD, desc = pcall(target.GetDescendants, target)
+	if okD and type(desc) == "table" then
+		for i = 1, math.min(#desc, 350) do
+			local o = desc[i]
+			if o:IsA("ImageLabel") or o:IsA("ImageButton") then
+				local okI, img = pcall(function() return tostring(o.Image or "") end)
+				if okI and img ~= "" then
+					local idNum = img:match("(%d+)")
+					if idNum and badIds[idNum] then addHit(badIds[idNum]) end
+				end
+			elseif o:IsA("TextLabel") or o:IsA("TextButton") then
+				local okT, txt = pcall(function() return o.Text end)
+				if okT and type(txt) == "string" and #txt >= 4 then
+					local up = string.upper(txt)
+					if string.find(up, "KARTU MAINAN", 1, true) then addHit("KARTU MAINAN (PALSU!)") end
+					if string.find(up, "FOTOKOPI", 1, true) then addHit("TULISAN FOTOKOPI (PALSU!)") end
+					if string.find(up, "PENGHUMI", 1, true) then addHit("TYPO PENGHUMI (PALSU!)") end
+					local lo = string.lower(txt)
+					if ST.oddPhrases[lo] then addHit("CERITA TIDAK MASUK AKAL (ODD!)") end
+				end
+			end
+		end
+	end
+
+	UI.scamBanner.Visible = true
+	if #hits > 0 then
+		UI.scamBanner.BackgroundColor3 = T.Red
+		UI.scamLbl.TextColor3 = Color3.new(1, 1, 1)
+		UI.scamLbl.Text = "PENIPU / PALSU TERDETEKSI: " .. table.concat(hits, " + ") .. "  — JANGAN TERIMA!"
+	else
+		UI.scamBanner.BackgroundColor3 = T.Card
+		UI.scamLbl.TextColor3 = T.Text
+		local modeHint = (target.Name == "PayScreen")
+			and "PayScreen aktif • Belum ada aset palsu (cek nominal/stiker QR! MinTime: Kartu/QR >=2s, Tunai >=0.8s)"
+			or "CheckScreen aktif • Belum ada aset palsu (tetap cek Foto, Tanggal Expired & Kode Kota!)"
+		UI.scamLbl.Text = "SCANNER ANTI-PENIPU: " .. modeHint
+	end
+end
+
 function F.repairAllBroken()
 	if ST.rpcBusy then F.notify("Repair", "Otomasi sedang berjalan, tunggu sebentar...", 2); return end
 	ST.rpcBusy = true
@@ -940,7 +1153,7 @@ function F.repairAllBroken()
 				if not ST.alive then break end
 				local r1 = F.invokeKost("RepairStart", { Room = rid })
 				if r1 then
-					task.wait(C.repairDelay or 0.8)
+					task.wait(math.max(1.1, C.repairDelay or 1.2))
 					local r2 = F.invokeKost("Repair")
 					if type(r2) == "table" then
 						fixed += 1
@@ -1018,13 +1231,13 @@ function F.stepRemoteAutomations(now)
 				end
 			end
 
-			-- 3. Auto Perbaiki Kerusakan (RepairStart -> C.repairDelay -> Repair) -> bypass semua 8 minigame + Tip
+			-- 3. Auto Perbaiki Kerusakan (RepairStart -> >=1.1s sesuai MinTime.Repair=1s -> Repair) -> bypass semua 8 minigame + Tip
 			if C.autoRepair and type(st.Rooms) == "table" then
 				for rId, rm in pairs(st.Rooms) do
 					if type(rm) == "table" and type(rm.Tenant) == "table" and rm.Tenant.Broken then
 						local r1 = F.invokeKost("RepairStart", { Room = tonumber(rId) or rm.Id })
 						if r1 then
-							task.wait(C.repairDelay or 0.8)
+							task.wait(math.max(1.1, C.repairDelay or 1.2))
 							local r2 = F.invokeKost("Repair")
 							if type(r2) == "table" then
 								F.pushLog(("Auto Repair R%s (+%s)"):format(tostring(rId), F.formatRp(r2.Tip or 0)))
@@ -1091,6 +1304,7 @@ function F.stepAutomation(now)
 		end
 	end
 	F.stepRemoteAutomations(now)
+	pcall(F.scanActiveChallengeGui, now)
 end
 
 ------------------- PROTOCOL EXPORTER (UNTUK SAMBUNG KOSTREQUEST v2.1) -------------------
@@ -1411,7 +1625,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v2.2 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v2.3 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -1482,19 +1696,27 @@ function F.buildTeleportTab(pTp)
 		bindClick(b, sp[2])
 	end
 
-	-- Quick-TP Aksi Prioritas (100% Verified)
-	local qCard = makeCard(pTp, { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 56) })
+	-- Quick-TP Aksi Prioritas (100% Verified dari liveState.Rooms & liveState.Errands)
+	local qCard = makeCard(pTp, { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 84) })
 	New("TextLabel", {
 		Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Amber, Text = "QUICK-TP AKSI PRIORITAS:", Parent = qCard,
+		TextColor3 = T.Amber, Text = "QUICK-TP AKSI PRIORITAS (LIVE STATE):", Parent = qCard,
 	})
-	local qRow = New("Frame", {
-		Position = UDim2.fromOffset(10, 24), Size = UDim2.new(1, -20, 0, 24), BackgroundTransparency = 1, Parent = qCard,
-	}, { New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5) }) })
+	local qGrid = New("Frame", {
+		Position = UDim2.fromOffset(10, 24), Size = UDim2.new(1, -20, 0, 54), BackgroundTransparency = 1, Parent = qCard,
+	}, { New("UIGridLayout", { CellSize = UDim2.new(1 / 3, -4, 0, 24), CellPadding = UDim2.fromOffset(5, 5), SortOrder = Enum.SortOrder.LayoutOrder }) })
 	local QUICK_TP = {
 		{ "Gerbang (KTP)", T.Lime, function() F.teleportPlotSpot("Gate", "Gerbang (Cek KTP)") end },
 		{ "Rak Paket",     T.Cyan, function() F.teleportPlotSpot("Rack", "Rak Paket") end },
+		{ "Kamar Paket",   T.Green, function()
+			local pkgRm = F.getErrandDetails(ST.srvState)
+			if pkgRm then F.teleportMyRoom(pkgRm) else F.notify("Paket", "Tidak ada paket aktif untuk diantar!", 2.5) end
+		end },
+		{ "Bin Penuh",     T.Cyan, function()
+			local _, binRm = F.getErrandDetails(ST.srvState)
+			if binRm then F.teleportMyRoom(binRm) else F.notify("Bin Sampah", "Tidak ada tong sampah kamar yang penuh!", 2.5) end
+		end },
 		{ "Kamar Tagih",   T.Amber, function()
 			local st = ST.srvState
 			local fallbackDue = nil
@@ -1520,10 +1742,10 @@ function F.buildTeleportTab(pTp)
 			F.notify("Rusak", "Tidak ada kamar rusak saat ini!", 2.5)
 		end },
 	}
-	for _, qt in ipairs(QUICK_TP) do
+	for i, qt in ipairs(QUICK_TP) do
 		local qb = New("TextButton", {
-			Size = UDim2.new(0.25, -4, 1, 0), BackgroundColor3 = qt[2], BorderSizePixel = 0,
-			Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = qt[1], Parent = qRow,
+			LayoutOrder = i, BackgroundColor3 = qt[2], BorderSizePixel = 0,
+			Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = qt[1], Parent = qGrid,
 		}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
 		bindClick(qb, qt[3])
 	end
@@ -1678,7 +1900,7 @@ function F.buildAutoTab(pAuto)
 	New("TextLabel", {
 		Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Cyan, Text = "AKSI 1-KLIK & JEDA REPAIR (BYPASS KABEL/DIPAN/KUNCI/PIPA):", Parent = batchCard,
+		TextColor3 = T.Cyan, Text = "AKSI 1-KLIK & JEDA REPAIR (MinTime.Repair = 1.0s RESMI):", Parent = batchCard,
 	})
 	local bRow = New("Frame", {
 		Position = UDim2.fromOffset(10, 22), Size = UDim2.new(1, -20, 0, 24), BackgroundTransparency = 1, Parent = batchCard,
@@ -1697,7 +1919,7 @@ function F.buildAutoTab(pAuto)
 	local dRow = New("Frame", {
 		Position = UDim2.fromOffset(10, 52), Size = UDim2.new(1, -20, 0, 22), BackgroundTransparency = 1, Parent = batchCard,
 	}, { New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5) }) })
-	for _, dOpt in ipairs({ { 0.2, "Jeda 0.2s (Cepat)" }, { 0.8, "Jeda 0.8s (Aman)" }, { 1.5, "Jeda 1.5s (Anti-Flag)" } }) do
+	for _, dOpt in ipairs({ { 1.1, "1.1s (Min Resmi)" }, { 1.2, "1.2s (Aman)" }, { 1.8, "1.8s (Anti-Lag)" } }) do
 		local db = New("TextButton", {
 			Size = UDim2.new(1 / 3, -4, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0,
 			Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Text, Text = dOpt[2], Parent = dRow,
@@ -1706,23 +1928,24 @@ function F.buildAutoTab(pAuto)
 		UI.repairDelayBtns[dOpt[1]] = db
 	end
 
-	-- 6 Toggle Otomasi Remote 100% Terverifikasi dari Client.Main (semua OFF default)
-	F.addSwitchRow(pAuto, 3, "AUTO BUY KAMAR KOS (Open)", "Otomatis buka kamar baru di Lot terpilih saat Cash cukup & tukang kosong", "autoBuyRoom", T.Lime)
-	F.addSwitchRow(pAuto, 4, "AUTO SAPU SAMPAH (Clean)", "Otomatis sapu sampah aktif via remote (+Rp5RB instan tanpa jalan)", "autoClean", T.Green)
-	F.addSwitchRow(pAuto, 5, "AUTO PERBAIKI KERUSAKAN (Repair)", "Bypass semua 8 minigame (Kabel/Dipan/Kunci/Pipa/dll) + ambil Tip otomatis", "autoRepair", T.Cyan)
-	F.addSwitchRow(pAuto, 6, "AUTO NIMBRUNG HANGOUT (Join)", "Otomatis ikut ngobrol grup penghuni tiap 20d agar penghuni makin betah", "autoHangout", T.Lime)
-	F.addSwitchRow(pAuto, 7, "AUTO USIR PENUNGGAK (Evict)", "Otomatis usir penghuni yang menolak bayar & jatuh tempo", "autoEvict", T.Amber)
-	F.addSwitchRow(pAuto, 8, "AUTO TANGKAP MALING (Catch)", "Otomatis kirim Catch saat event state.Thief aktif", "autoCatch", T.Red)
+	-- 6 Toggle Otomasi Remote 100% Terverifikasi dari Client.Main (semua OFF default) + Scanner Anti-Penipu Pasif
+	F.addSwitchRow(pAuto, 3, "SCANNER ANTI-PENIPU (HUD PASIF)", "Deteksi KTP/Uang/Kartu Mainan/Cerita Palsu saat PayScreen/CheckScreen buka (0 remote)", "scamDetector", T.Green)
+	F.addSwitchRow(pAuto, 4, "AUTO BUY KAMAR KOS (Open)", "Otomatis buka kamar baru di Lot terpilih saat Cash cukup & tukang kosong", "autoBuyRoom", T.Lime)
+	F.addSwitchRow(pAuto, 5, "AUTO SAPU SAMPAH (Clean)", "Otomatis sapu sampah aktif via remote (+Rp5RB instan tanpa jalan)", "autoClean", T.Green)
+	F.addSwitchRow(pAuto, 6, "AUTO PERBAIKI KERUSAKAN (Repair)", "Bypass semua 8 minigame (Kabel/Dipan/Kunci/Pipa/Toilet/Kecoa/Lampu/WiFi) >=1.1s + Tip", "autoRepair", T.Cyan)
+	F.addSwitchRow(pAuto, 7, "AUTO NIMBRUNG HANGOUT (Join)", "Otomatis ikut ngobrol grup penghuni tiap 20d agar penghuni makin betah", "autoHangout", T.Lime)
+	F.addSwitchRow(pAuto, 8, "AUTO USIR PENUNGGAK (Evict)", "Otomatis usir penghuni yang menolak bayar & jatuh tempo", "autoEvict", T.Amber)
+	F.addSwitchRow(pAuto, 9, "AUTO TANGKAP MALING (Catch)", "Otomatis kirim Catch saat event state.Thief aktif", "autoCatch", T.Red)
 
 	UI.promptSubLbl = F.addSwitchRow(
-		pAuto, 9, "AUTO PROMPT TERDEKAT",
+		pAuto, 10, "AUTO PROMPT TERDEKAT",
 		HAS_FIREPROMPT and ("Picu ProximityPrompt <= " .. tostring(C.promptRange) .. " stud (OFF default)")
 			or "Executor tidak mendukung fireproximityprompt",
 		"autoPrompt", T.Green
 	)
-	F.addSwitchRow(pAuto, 10, "AUTO TP KE SAMPAH PLOT SENDIRI", "Teleport ke Workspace.Estate.Trash di plotmu (opsional)", "autoTpTrash", T.Cyan)
+	F.addSwitchRow(pAuto, 11, "AUTO TP KE SAMPAH PLOT SENDIRI", "Teleport ke Workspace.Estate.Trash di plotmu (opsional)", "autoTpTrash", T.Cyan)
 
-	local rngCard = makeCard(pAuto, { LayoutOrder = 11, Size = UDim2.new(1, 0, 0, 52) })
+	local rngCard = makeCard(pAuto, { LayoutOrder = 12, Size = UDim2.new(1, 0, 0, 52) })
 	New("TextLabel", {
 		Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
@@ -1747,7 +1970,7 @@ function F.buildAutoTab(pAuto)
 		{ "AUTO CEK KTP & ANTAR PAKET",    "Butuh argumen CheckScreen & Errand dari Client/World" },
 	}
 	for idx, mod in ipairs(LOCKED) do
-		local c = makeCard(pAuto, { LayoutOrder = 11 + idx, Size = UDim2.new(1, 0, 0, 42) })
+		local c = makeCard(pAuto, { LayoutOrder = 12 + idx, Size = UDim2.new(1, 0, 0, 42) })
 		New("TextLabel", {
 			Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -96, 0, 15), BackgroundTransparency = 1,
 			Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
@@ -1772,7 +1995,7 @@ function F.buildProtoAndSettingsTab(pProto, pSet)
 	New("TextLabel", {
 		Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 15), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Lime, Text = "EXPORT PROTOKOL & DUMP FULL GUI (BUKA FITUR v2.3)", Parent = pCard,
+		TextColor3 = T.Lime, Text = "EXPORT PROTOKOL & DUMP FULL GUI (BUKA FITUR v2.4)", Parent = pCard,
 	})
 	New("TextLabel", {
 		Position = UDim2.fromOffset(10, 22), Size = UDim2.new(1, -20, 0, 34), BackgroundTransparency = 1,
@@ -1859,9 +2082,24 @@ function F.buildUI()
 
 	local gui = New("ScreenGui", {
 		Name = "BosKos_Hub", ResetOnSpawn = false, IgnoreGuiInset = true,
-		ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 55, Parent = F.getGuiParent(),
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 60, Parent = F.getGuiParent(),
 	})
 	UI.gui = gui
+
+	-- Floating Passive Scam Scanner Banner (tampil otomatis hanya saat PayScreen / CheckScreen terbuka)
+	UI.scamBanner = New("Frame", {
+		Name = "ScamBanner", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8),
+		Size = UDim2.new(0.68, 0, 0, 30), BackgroundColor3 = T.Card, BorderSizePixel = 0,
+		Visible = false, ZIndex = 20, Parent = gui,
+	}, {
+		New("UICorner", { CornerRadius = UDim.new(0, 8) }),
+		New("UIStroke", { Thickness = 1.5, Color = T.Stroke }),
+	})
+	UI.scamLbl = New("TextLabel", {
+		Size = UDim2.new(1, -16, 1, 0), Position = UDim2.fromOffset(8, 0), BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBlack, TextSize = 11, TextScaled = false, TextWrapped = true,
+		TextColor3 = T.Text, Text = "", ZIndex = 21, Parent = UI.scamBanner,
+	})
 
 	local win = New("Frame", {
 		Name = "MainWin", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
@@ -1888,7 +2126,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v2.2", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v2.3", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -1989,6 +2227,7 @@ function F.refreshDashboard()
 	local waitingOn = F.isWaitingActive(st)
 	local thiefOn   = F.isThiefActive(st)
 	local pkgN, dumpN, binN, errTot = F.getErrandCounts(st)
+	local pkgRm, binRm, carryTxt = F.getErrandDetails(st)
 	local trashN = #F.getActiveTrashSlots(st)
 	local streakN = (st and tonumber(st.Streak)) or 0
 
@@ -2002,18 +2241,21 @@ function F.refreshDashboard()
 		if thiefOn then table.insert(flags, "MALING!") end
 		if waitingOn then table.insert(flags, "TAMU KTP DI GERBANG") end
 		if brokenN > 0 then table.insert(flags, ("RUSAK:%d"):format(brokenN)) end
-		if dueN > 0 then table.insert(flags, ("TAGIH:%d%s"):format(dueN, refuseN > 0 and (" (USIR:" .. refuseN .. ")") or "")) end
-		if errTot > 0 then table.insert(flags, ("ERRAND:%d (Pkt:%d Bak:%d Bin:%d)"):format(errTot, pkgN, dumpN, binN)) end
+		if dueN > 0 then table.insert(flags, ("TAGIH:%d (%s)%s"):format(dueN, F.formatRp(snap.dueBillTotal or 0), refuseN > 0 and (" USIR:" .. refuseN) or "")) end
+		if pkgN > 0 then table.insert(flags, ("PAKET->R%s"):format(tostring(pkgRm or "?"))) end
+		if binN > 0 then table.insert(flags, ("BIN->R%s"):format(tostring(binRm or "?"))) end
+		if dumpN > 0 then table.insert(flags, ("BAK:%d"):format(dumpN)) end
+		if carryTxt then table.insert(flags, "BAWA:" .. carryTxt) end
 		if trashN > 0 then table.insert(flags, ("SAMPAH:%d"):format(trashN)) end
-		UI.alertLbl.Text = #flags > 0 and table.concat(flags, "  •  ") or ("Semua aman! Streak: %d tepat beruntun"):format(streakN)
+		UI.alertLbl.Text = #flags > 0 and table.concat(flags, " • ") or ("Semua aman! Streak: %d tepat beruntun"):format(streakN)
 		UI.alertLbl.TextColor3 = (thiefOn or brokenN > 0) and T.Red or ((waitingOn or dueN > 0 or errTot > 0) and T.Amber or T.Green)
 	end
 	if UI.kostSummaryLbl and UI.kostSummaryLbl.Parent then
 		local facNames = {}
 		for k in pairs(snap.facilities) do table.insert(facNames, k) end
 		table.sort(facNames)
-		UI.kostSummaryLbl.Text = ("%s (%s) • Cash: %s • %s • Rep: %s\nEst. Sewa: %s/%dd (Fasilitas +%d%%: %s)\nStaf (%d): %s • Gaji: %s"):format(
-			snap.title, snap.plotName or "-", cashTxt, lvTxt, repTxt,
+		UI.kostSummaryLbl.Text = ("%s (%s) • Cash: %s • %s • Rep: %s%s\nEst. Sewa: %s/%dd (Fasilitas +%d%%: %s)\nStaf (%d): %s • Gaji: %s"):format(
+			snap.title, snap.plotName or "-", cashTxt, lvTxt, repTxt, snap.ganda and " • 2X" or "",
 			F.formatRp(snap.estRentPerCycle), snap.rentPeriod, snap.facBonusPct,
 			#facNames > 0 and table.concat(facNames, ",") or "-",
 			#snap.staffList, #snap.staffList > 0 and table.concat(snap.staffList, ",") or "-",
@@ -2086,8 +2328,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v2.2 aktif — Live Alert + 1-Klik Repair/Clean + Quick-TP + Full GUI Dumper siap!")
-F.notify("AXAHUB — Simulator Bos Kos v2.2", "Aktif! Live Alert + 1-Klik Perbaiki Semua/Sapu Semua + Jeda Repair + Dump GUI siap.", 4)
+F.pushLog("BosKos Hub v2.3 aktif — Fix MinTime.Repair>=1.1s + Live Scanner Anti-Penipu + Multi-Lot ROI 2X siap!")
+F.notify("AXAHUB — Simulator Bos Kos v2.3", "Aktif! Fix Repair >=1.1s (8 minigame) + Scanner Anti-Penipu + Quick-TP Bin/Paket siap.", 4)
 
 do
 	local lastRefresh = 0
