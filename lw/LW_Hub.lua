@@ -18,29 +18,55 @@
   Each is resolved once with a 3 s timeout (and retried after 15 s if it was missing).
 ]]
 
--- Live server snapshot populated from ProfileBootstrap.requestProfile & BuyUpgrade / Claim returns
+-- Forward-declare Logic so CFG.Coins.get can call Logic.parseMoney safely
+local Logic = {}
+
+-- Live server snapshot populated from Remotes.GetState, ProfileBootstrap, & BuyUpgrade / Claim returns
 local LWServer = {}
 local function getLWRemote(name)
   local rs = game:GetService("ReplicatedStorage")
   local rem = rs:FindFirstChild("Remotes") or rs:WaitForChild("Remotes", 3)
   return rem and (rem:FindFirstChild(name) or rem:WaitForChild(name, 3)) or nil
 end
+local function campaignWorld() return workspace:FindFirstChild("CampaignWorld") or workspace:WaitForChild("CampaignWorld", 3) end
 local function buyUpgradeRemote() return getLWRemote("BuyUpgrade") end
 local function claimChestRemote() return getLWRemote("ClaimLobbyChest") end
 local function claimGroupRemote() return getLWRemote("ClaimGroupGems") end
+local function levelCompletedRemote() return getLWRemote("LevelCompleted") end
+local function readHudMoney(nodeName)
+  local lp = game:GetService("Players").LocalPlayer
+  local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
+  local hud = pg and pg:FindFirstChild("CampaignHUD")
+  local wal = hud and hud:FindFirstChild("Wallet")
+  local box = wal and wal:FindFirstChild(nodeName)
+  local lbl = box and box:FindFirstChild("Value")
+  if lbl and lbl:IsA("TextLabel") then
+    return lbl.Text
+  end
+  return nil
+end
 local function syncLWProfile()
+  -- 1. Primary: verified ReplicatedStorage.Remotes.GetState (exact integer coins, costs, levels, chestReadyAt)
+  local okG, state = pcall(function()
+    local r = getLWRemote("GetState")
+    return r and r:IsA("RemoteFunction") and r:InvokeServer() or nil
+  end)
+  if okG and type(state) == "table" and type(state.coins) == "number" then
+    for k, v in pairs(state) do LWServer[k] = v end
+    LWServer._lastSync = os.clock()
+    return true, LWServer
+  end
+  -- 2. Fallback: ReplicatedFirst.ProfileBootstrap.requestProfile
   local ok, prof = pcall(function()
     local rf = game:GetService("ReplicatedFirst")
     local pb = rf:FindFirstChild("ProfileBootstrap") or rf:WaitForChild("ProfileBootstrap", 3)
     if not pb then return nil end
     local mod = require(pb)
-    if type(mod) == "table" and type(mod.requestProfile) == "function" then
-      return mod.requestProfile()
-    end
-    return nil
+    return type(mod) == "table" and type(mod.requestProfile) == "function" and mod.requestProfile() or nil
   end)
   if ok and type(prof) == "table" and type(prof.coins) == "number" then
     for k, v in pairs(prof) do LWServer[k] = v end
+    LWServer._lastSync = os.clock()
     return true, LWServer
   end
   return false, nil
@@ -48,25 +74,35 @@ end
 
 local CFG = {
   Zombie = {
-    container = nil,            -- function → folder holding zombies. nil = whole Workspace
-    namePatterns = {},          -- lowercase substrings a zombie model name must contain, e.g. {"zombie"}
-    excludePatterns = {},       -- lowercase substrings to skip (own troops), e.g. {"soldier","troop"}
-    -- HEURISTIC when container and namePatterns are empty: every non-player humanoid model is a zombie
+    container = campaignWorld,
+    namePatterns = { "enemygroup_" },
+    excludePatterns = { "soldier_", "lobbyplayer_" },
     espRange = 350,
   },
   Coin = {
-    container = nil,
-    namePatterns = { "coin" },  -- HEURISTIC
+    container = campaignWorld,
+    namePatterns = { "coindrop" },
     radius = 500, perTick = 8, interval = 0.1,
     allowTeleport = false,
   },
   Coins = {
-    -- Verified from BuyUpgrade returnValues[3].coins (updated automatically on every upgrade call)
-    get = function() return LWServer.coins end,
+    -- Realtime HUD Wallet.Coins.Value (0ms) + exact Remotes.GetState sync
+    get = function()
+      local hudTxt = readHudMoney("Coins")
+      local hudVal = hudTxt and Logic.parseMoney(hudTxt) or nil
+      if hudVal and (LWServer.coins == nil or math.abs(hudVal - LWServer.coins) > math.max(50, hudVal * 0.08)) then
+        if os.clock() - (LWServer._lastSync or 0) >= 3 then
+          LWServer._lastSync = os.clock()
+          task.spawn(syncLWProfile)
+        end
+        return hudVal
+      end
+      return LWServer.coins or hudVal
+    end,
   },
   Gate = {
-    container = nil, aheadMax = 140, groupDepth = 10, approach = 45,
-    forward = nil,              -- Vector3 of the track direction; nil = derive from movement/look
+    container = campaignWorld, aheadMax = 140, groupDepth = 10, approach = 45,
+    forward = Vector3.new(0, 0, 1), -- Verified from dump: Lobby Z=-26.25 -> Start Z=+1.7 -> Track Z=+74.9..+199.3
   },
   Troops = {
     -- Base 1 + bonusSoldiers from BuyUpgrade returnValues[3] (falls back to assumed=10 until synced)
@@ -96,8 +132,8 @@ local CFG = {
     },
   },
   Obstacle = {
-    container = nil,            -- function → folder with obstacles
-    namePatterns = { "obstacle", "barrier", "barricade", "wall", "rock", "crate" }, -- HEURISTIC
+    container = campaignWorld,
+    namePatterns = { "barrel", "lanedividerwall" },
     passMode = "ghost",         -- "ghost" = obstacles lose collision locally, "noclip" = own character loses collision
     range = 120,
   },
@@ -130,7 +166,7 @@ local CFG = {
     lookahead = 80,             -- studs scanned ahead for obstacles and coins
     dodgeMargin = 2.5,          -- extra clearance beside an obstacle
     laneStep = 2,               -- sideways sampling resolution (studs)
-    halfWidth = nil,            -- track half width; nil = learned from gate rows (starts at 12)
+    halfWidth = 14,             -- Verified from dump: LobbyStart.Base.Size.X=29.6 (~±14 studs)
     maxSpeed = 30,              -- sideways studs per second
     coinAhead = 50,
     autoKill = true,            -- run kill aura automatically while targets are in range
@@ -143,9 +179,30 @@ local CFG = {
     clickCooldown = 2.5,
     -- Exact buttons win over keyword matching. Fill with a function → GuiButton, or use the REKAM buttons in
     -- the Farm tab (they are saved in the profile).
-    startButton = nil, nextButton = nil, retryButton = nil,
-    startRemote = nil, startArgs = nil, -- start by remote instead (from the spy log)
-    startPad = nil,             -- function → part you touch/stand on to start (lobby pad)
+    startButton = nil,
+    nextButton = function()
+      local pg = game:GetService("Players").LocalPlayer:FindFirstChildOfClass("PlayerGui")
+      local h = pg and pg:FindFirstChild("CampaignHUD")
+      local ro = h and h:FindFirstChild("ResultOverlay")
+      local vc = ro and ro:FindFirstChild("VictoryPanelCanvas")
+      local vp = vc and vc:FindFirstChild("VictoryPanel")
+      return vp and vp:FindFirstChild("NextBtn") or nil
+    end,
+    retryButton = function()
+      local pg = game:GetService("Players").LocalPlayer:FindFirstChildOfClass("PlayerGui")
+      local h = pg and pg:FindFirstChild("CampaignHUD")
+      local ro = h and h:FindFirstChild("ResultOverlay")
+      local rc = ro and ro:FindFirstChild("RetryCanvas")
+      local fc = rc and rc:FindFirstChild("FailCard")
+      local rg = fc and fc:FindFirstChild("RetryGroup")
+      return rg and rg:FindFirstChild("ContinueBtn") or nil
+    end,
+    startRemote = nil, startArgs = nil,
+    startPad = function()
+      local cw = campaignWorld()
+      local ls = cw and cw:FindFirstChild("LobbyStart")
+      return ls and ls:FindFirstChild("Base") or nil
+    end,
     keywords = {
       start = { "play", "start", "mulai", "battle", "fight", "go", "begin", "deploy", "berangkat" },
       next  = { "next", "continue", "lanjut", "lanjutkan", "claim", "collect", "ambil", "ok", "okay", "done",
@@ -178,15 +235,14 @@ local CFG = {
       profile = false,
     },
     serverEvents = {
-      -- server→client remotes worth a message, from the spy log (S→C entries), e.g.
-      -- { remote = function() return game:GetService("ReplicatedStorage"):WaitForChild("Remotes"):WaitForChild("StageCleared") end, label = "Stage selesai" },
+      { remote = levelCompletedRemote, label = "Stage selesai" },
     },
   },
 }
 
 ---------------------------------------------------------------------------------------------------
 --@@LOGIC_BEGIN  (pure functions, no Roblox API — tested standalone)
-local Logic = {}
+-- Logic forward-declared above CFG so CFG getters can use Logic.parseMoney
 
 function Logic.parseGate(text)
   if type(text) ~= "string" then return nil end
@@ -811,12 +867,13 @@ end
 
 local function considerObstacle(inst)
   if not (inst:IsA("BasePart") or inst:IsA("Model")) then return end
-  if obstacleRoot then
-    if inst.Parent ~= obstacleRoot then return end -- direct children of the configured folder
-  else
+  if obstacleRoot and not inst:IsDescendantOf(obstacleRoot) then return end
+  if #CFG.Obstacle.namePatterns > 0 then
     if not Logic.matchesAny(string.lower(inst.Name), CFG.Obstacle.namePatterns) then return end
     local parentModel = inst.Parent and inst.Parent:IsA("Model") and inst.Parent
     if parentModel and obstacles[parentModel] then return end
+  elseif obstacleRoot and inst.Parent ~= obstacleRoot then
+    return
   end
   if LocalPlayer.Character and inst:IsDescendantOf(LocalPlayer.Character) then return end
   obstacles[inst] = true
@@ -1034,26 +1091,35 @@ local function tickUpgrade()
       end
       return
     end
-    local anyCost, cheapest = false, nil
+    local anyCost = false
     for _, v in ipairs(view) do
-      if v.cost then
-        anyCost = true
-        if not cheapest or v.cost < cheapest.cost then cheapest = v end
-      end
+      if v.cost then anyCost = true break end
     end
     if anyCost then
-      -- Refresh saldo/harga live tiap 6 detik lewat probe item termurah agar tidak deadlock saat koin baru masuk!
+      -- Refresh saldo & harga live dari server tiap 4 detik via GetState, lalu pilih ulang optimal!
       local now = os.clock()
-      if cheapest and now - (LWServer._lastProbe or 0) >= 6 then
+      if now - (LWServer._lastProbe or 0) >= 4 then
         LWServer._lastProbe = now
-        if buyItem(cheapest.src) then
-          Stats.upgrades += 1
-          lastUpgradeInfo = string.format("beli %s (harga %s)", cheapest.label, tostring(cheapest.cost))
-          notify("upgrade", "Upgrade dibeli", string.format("**%s** · harga %s", cheapest.label, tostring(cheapest.cost)), "good")
-          return
+        if syncLWProfile() then
+          local freshView = {}
+          for _, item in ipairs(CFG.Upgrade.items) do
+            if itemReady(item) then
+              table.insert(freshView, { label = item.label, src = item, ready = true, weight = item.weight or 1,
+                cost = itemCost(item), maxed = itemMaxed(item) })
+            end
+          end
+          local best2, score2 = Logic.chooseUpgrade(freshView, readNumber(CFG.Coins.get))
+          if best2 then
+            if buyItem(best2.src) then
+              Stats.upgrades += 1
+              lastUpgradeInfo = string.format("beli %s (harga %s, skor %.4f)", best2.label, tostring(best2.cost), score2)
+              notify("upgrade", "Upgrade dibeli", string.format("**%s** · harga %s · skor %.4f", best2.label, tostring(best2.cost), score2), "good")
+            end
+            return
+          end
         end
       end
-      lastUpgradeInfo = "nunggu koin cukup" .. (LWServer.coins and (" (saldo " .. tostring(LWServer.coins) .. ")") or "")
+      lastUpgradeInfo = "nunggu koin cukup (koin " .. tostring(readNumber(CFG.Coins.get) or LWServer.coins or "?") .. ")"
       return
     end
     lastUpgradeInfo = "harga tidak terbaca → giliran"
@@ -1071,8 +1137,10 @@ local function upgradeStatus()
   for _, item in ipairs(CFG.Upgrade.items) do table.insert(itemReady(item) and ok or missing, item.label) end
   if #ok == 0 then return "LOCKED: isi remote+args atau button per item dari spy" end
   local bal = readNumber(CFG.Coins.get)
-  return string.format("mode %s · %s · saldo %s%s", CFG.Upgrade.mode, lastUpgradeInfo,
-    bal and tostring(bal) or "? (Coins.get kosong)", #missing > 0 and (" · belum: " .. table.concat(missing, ",")) or "")
+  local hudTxt = readHudMoney("Coins")
+  local koinTxt = hudTxt or (bal and tostring(bal) or "?")
+  return string.format("mode %s · %s · koin %s%s", CFG.Upgrade.mode, lastUpgradeInfo,
+    koinTxt, #missing > 0 and (" · belum: " .. table.concat(missing, ",")) or "")
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -2428,6 +2496,15 @@ end
 local statusFns = {}
 local refreshers = {} -- redraw every control after a profile load
 local function refreshAll() for _, f in ipairs(refreshers) do pcall(f) end end
+local function refreshStatusNow()
+  for _, s in ipairs(statusFns) do
+    local sf = s.label and s.label.Parent and s.label:FindFirstAncestorWhichIsA("ScrollingFrame")
+    if sf and sf.Visible then
+      local ok, text = pcall(s.fn)
+      if ok then s.label.Text = text end
+    end
+  end
+end
 local function rowOrder(page) page:SetAttribute("n", (page:GetAttribute("n") or 0) + 1) return page:GetAttribute("n") end
 
 local function addToggle(page, key, labelText, statusFn, onChange)
@@ -2495,6 +2572,7 @@ local function addButtons(page, list)
       task.spawn(function()
         local ok, msg = pcall(def.fn)
         toast(ok and (msg and tostring(msg) or (def.text .. " ✓")) or ("error: " .. tostring(msg)))
+        refreshStatusNow()
       end)
     end)
   end
@@ -2639,17 +2717,42 @@ addButtons(pUp, {
   end },
 })
 addButtons(pUp, {
-  { text = "SYNC PROFIL", color = T.yellow, fn = function()
+  { text = "SYNC KOIN", color = T.yellow, fn = function()
     local ok = syncLWProfile()
-    return ok and ("Profil sinkron · Koin " .. tostring(LWServer.coins)) or "Gagal baca ProfileBootstrap"
+    return ok and ("Sinkron OK · Koin " .. tostring(LWServer.coins)) or "Gagal sync GetState"
   end },
-  { text = "KLAIM CHEST", color = T.green, fn = function()
+  { text = "BUKA CHEST", color = T.green, fn = function()
+    local cw = campaignWorld()
+    local tr = cw and cw:FindFirstChild("Track")
+    local ls = tr and tr:FindFirstChild("LobbyScenery")
+    local fc = ls and ls:FindFirstChild("FreeChest")
+    local pr = fc and fc:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if pr and cap.fireprompt then
+      pcall(fireproximityprompt, pr)
+      task.wait(0.4)
+      syncLWProfile()
+      return "Prompt Peti Gratis dipicu · Koin " .. tostring(LWServer.coins or readHudMoney("Coins") or "?")
+    end
     local r = claimChestRemote()
     if not r then return "ClaimLobbyChest tidak ketemu" end
     local ok, rew, prof = pcall(r.InvokeServer, r)
     if not ok then return "Chest error: " .. tostring(rew) end
     if type(prof) == "table" then for k, v in pairs(prof) do LWServer[k] = v end end
-    return (type(rew) == "number" and rew > 0) and ("Chest +" .. tostring(rew) .. " · Koin " .. tostring(LWServer.coins or "?")) or "Chest belum siap / butuh arg"
+    return (type(rew) == "number" and rew > 0) and ("Chest +" .. tostring(rew) .. " · Koin " .. tostring(LWServer.coins or "?")) or "Chest belum siap"
+  end },
+  { text = "3 GEM LOBBY", color = T.cyan, fn = function()
+    local cw = campaignWorld()
+    local tr = cw and cw:FindFirstChild("Track")
+    local ls = tr and tr:FindFirstChild("LobbyScenery")
+    local pg = ls and ls:FindFirstChild("PinkGemPile")
+    local pr = pg and pg:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if pr and cap.fireprompt then
+      pcall(fireproximityprompt, pr)
+      task.wait(0.4)
+      syncLWProfile()
+      return "Prompt 3 Permata dipicu · Gem " .. tostring(LWServer.diamonds or readHudMoney("Diamonds") or "?")
+    end
+    return "Prompt PinkGemPile tidak tersedia"
   end },
   { text = "GEM GRUP", color = T.pink, fn = function()
     local r = claimGroupRemote()
@@ -2661,26 +2764,31 @@ addButtons(pUp, {
   end },
 })
 do
-  local _, liveCard = brutalBox(pUp, UDim2.new(1, 0, 0, 66), T.card, 3, rowOrder(pUp))
+  local _, liveCard = brutalBox(pUp, UDim2.new(1, 0, 0, 68), T.card, 3, rowOrder(pUp))
   local liveLbl = new("TextLabel", {
     Size = UDim2.new(1, -16, 1, -8), Position = UDim2.fromOffset(8, 4), BackgroundTransparency = 1,
     Font = FONT, TextSize = 11, TextColor3 = T.ink, TextXAlignment = Enum.TextXAlignment.Left,
     TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true,
-    Text = "Stat server: tap +DMG / +RATE / +REV untuk sinkron live.", Parent = liveCard,
+    Text = "Menyinkronkan stat server...", Parent = liveCard,
   })
   table.insert(statusFns, { label = liveLbl, fn = function()
+    local hudKoin = readHudMoney("Coins")
+    local hudGem = readHudMoney("Diamonds")
+    local koinShow = LWServer.coins and (tostring(LWServer.coins) .. (hudKoin and (" (HUD " .. hudKoin .. ")") or "")) or (hudKoin or "?")
+    local gemShow = hudGem or tostring(LWServer.diamonds or 0)
+    local rank = LocalPlayer and LocalPlayer:GetAttribute("CampaignRank")
     if LWServer.coins == nil then
-      return "Stat server belum sinkron — tap +DMG / +RATE / +REV sekali (atau aktifkan Auto Upgrade)."
+      return string.format("Koin %s · Gem %s · Rank %s\nTap SYNC KOIN atau +DMG/+RATE/+REV untuk baca harga upgrade.", koinShow, gemShow, tostring(rank or "?"))
     end
     local chestTxt = "—"
     if type(LWServer.chestReadyAt) == "number" and LWServer.chestReadyAt > 0 then
       local rem = LWServer.chestReadyAt - os.time()
       chestTxt = rem <= 0 and "SIAP KLAIM!" or fmtDuration(rem)
     end
-    return string.format("Koin %s · Gem %s · %s (DPS %.1f · +%s/kill)\nLv %s/%s (Best %s) · Prajurit+%s · Chest: %s\nCost: DMG %s | RATE %s | REV %s",
-      tostring(LWServer.coins), tostring(LWServer.diamonds or 0), tostring(LWServer.weaponName or "?"),
+    return string.format("Koin %s · Gem %s · %s (DPS %.1f · +%s/kill)\nLv %s/%s (Best %s · Rank #%s) · Prajurit+%s · Chest: %s\nCost: DMG %s | RATE %s | REV %s",
+      koinShow, gemShow, tostring(LWServer.weaponName or "?"),
       tonumber(LWServer.soldierDps) or 0, tostring(LWServer.coinsPerKill or "?"),
-      tostring(LWServer.level or "?"), tostring(LWServer.maxLevel or "?"), tostring(LWServer.personalBest or "?"),
+      tostring(LWServer.level or "?"), tostring(LWServer.maxLevel or "?"), tostring(LWServer.personalBest or "?"), tostring(rank or "?"),
       tostring(LWServer.bonusSoldiers or 0), chestTxt,
       tostring(LWServer.damageCost or "?"), tostring(LWServer.fireRateCost or "?"), tostring(LWServer.revenueCost or "?"))
   end })
@@ -2701,7 +2809,21 @@ addButtons(pSrv, {
 addToggle(pSrv, "AntiAFK", "Anti-AFK berlapis", afkStatus)
 addSwitch(pSrv, "Rejoin kalau tetap ter-kick", function() return CFG.AntiAFK.rejoinOnKick end,
   function(v) CFG.AntiAFK.rejoinOnKick = v end)
-addButtons(pSrv, { { text = "TES DORONGAN AFK", color = T.yellow, fn = function() afkNudge("tes manual") return AFK.lastWhat end } })
+addButtons(pSrv, {
+  { text = "TES DORONGAN AFK", color = T.yellow, fn = function() afkNudge("tes manual") return AFK.lastWhat end },
+  { text = "FPS BOOST", color = T.green, fn = function()
+    local cw = campaignWorld()
+    local tr = cw and cw:FindFirstChild("Track")
+    local off = 0
+    if tr then
+      for _, d in ipairs(tr:GetDescendants()) do
+        if d:IsA("ParticleEmitter") then d.Enabled = false off += 1 end
+        if d.Name == "RoadMist" and d:IsA("BasePart") then d.Transparency = 1 off += 1 end
+      end
+    end
+    return "FPS Boost aktif (" .. off .. " efek salju/kabut dimatikan)"
+  end },
+})
 
 -- Settings: profil config (semua default OFF)
 addNote(pSet, "PROFIL CONFIG: simpan/muat saklar fitur, mode, angka setelan, Discord, rekaman tombol stage, dan posisi panel ke file di workspace Delta (LastWarzone/profiles). Fungsi/path yang ditulis di kode CFG tidak ikut, tetap dari kode.")

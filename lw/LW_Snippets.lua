@@ -32,6 +32,17 @@ local function mergeProfile(t)
 end
 
 function LW.sync()
+  local rem = getRemote("GetState")
+  if rem and rem:IsA("RemoteFunction") then
+    local okG, state = pcall(rem.InvokeServer, rem)
+    if okG and type(state) == "table" and type(state.coins) == "number" then
+      mergeProfile(state)
+      print(string.format("[LW_Snippets] GetState OK | Coins=%s | Gems=%s | Lv=%s/%s | DMG=%s RATE=%s REV=%s SOLDIER=+%s",
+        tostring(LW.profile.coins), tostring(LW.profile.diamonds), tostring(LW.profile.level), tostring(LW.profile.maxLevel),
+        tostring(LW.profile.damageLevel), tostring(LW.profile.fireRateLevel), tostring(LW.profile.revenueLevel), tostring(LW.profile.bonusSoldiers)))
+      return true, LW.profile
+    end
+  end
   local ok, prof = pcall(function()
     local pb = RF:FindFirstChild("ProfileBootstrap") or RF:WaitForChild("ProfileBootstrap", 5)
     if not pb then return nil end
@@ -45,7 +56,7 @@ function LW.sync()
       tostring(LW.profile.damageLevel), tostring(LW.profile.fireRateLevel), tostring(LW.profile.revenueLevel), tostring(LW.profile.bonusSoldiers)))
     return true, LW.profile
   end
-  warn("[LW_Snippets] Sync gagal (ProfileBootstrap.requestProfile tidak tersedia)")
+  warn("[LW_Snippets] Sync gagal (GetState & ProfileBootstrap tidak tersedia)")
   return false, nil
 end
 
