@@ -124,11 +124,10 @@ local CFG = {
     interval = 1.0,
     mode = "smart",             -- "smart" = best stat gain per coin, "rotate" = take turns
     items = {
-      -- 100% verified from GameClient v_u_195 + SimpleSpy (ReplicatedStorage.Remotes.BuyUpgrade)
-      { label = "Damage",    remote = buyUpgradeRemote, args = { "Damage", 0 },       button = nil, cost = function() return LWServer.damageCost end,   level = function() return LWServer.damageLevel end,   costLabel = nil, weight = 1.0 },
-      { label = "Fire Rate", remote = buyUpgradeRemote, args = { "FireRate", 0 },     button = nil, cost = function() return LWServer.fireRateCost end, level = function() return LWServer.fireRateLevel end, costLabel = nil, weight = 1.0 },
-      { label = "Revenue",   remote = buyUpgradeRemote, args = { "Revenue", 0 },      button = nil, cost = function() return LWServer.revenueCost end,  level = function() return LWServer.revenueLevel end,  costLabel = nil, weight = 0.8 },
-      { label = "Prajurit",  remote = buyUpgradeRemote, args = { "BonusSoldier", 0 }, button = nil, cost = function() return LWServer.bonusSoldierCost or LWServer.soldierCost end, level = function() return LWServer.bonusSoldiers end, costLabel = nil, weight = 1.2 },
+      -- 3 Coin upgrades verified on live Last Warzone (BonusSoldier costs Gems, kept as manual +PRAJURIT button!)
+      { label = "Damage",    remote = buyUpgradeRemote, args = { "Damage", 0 },   button = nil, cost = function() return LWServer.damageCost end,   level = function() return LWServer.damageLevel end,   costLabel = nil, weight = 1.0 },
+      { label = "Fire Rate", remote = buyUpgradeRemote, args = { "FireRate", 0 }, button = nil, cost = function() return LWServer.fireRateCost end, level = function() return LWServer.fireRateLevel end, costLabel = nil, weight = 1.0 },
+      { label = "Revenue",   remote = buyUpgradeRemote, args = { "Revenue", 0 },  button = nil, cost = function() return LWServer.revenueCost end,  level = function() return LWServer.revenueLevel end,  costLabel = nil, weight = 0.8 },
     },
   },
   Obstacle = {
@@ -249,7 +248,7 @@ function Logic.parseGate(text)
   local s = string.gsub(text, "%s+", "")
   s = string.gsub(s, "×", "x")
   s = string.gsub(s, "÷", "/")
-  local sign, digits = string.match(s, "^([%+%-xX%*/])(%d+)$")
+  local sign, digits = string.match(s, "^([%+%-xX%*/])(%d+%.?%d*)$")
   if not sign then return nil end
   local n = tonumber(digits)
   if not n or n > 1000000 then return nil end
@@ -262,7 +261,7 @@ end
 function Logic.applyGate(op, n, count)
   if op == "add" then return count + n
   elseif op == "sub" then return math.max(count - n, 0)
-  elseif op == "mul" then return count * n
+  elseif op == "mul" then return math.floor(count * n + 0.5)
   elseif op == "div" then
     if n <= 0 then return count end
     return math.floor(count / n)
@@ -598,7 +597,7 @@ local hubAlive = true
 local State = {
   God = false, Farm = false, Upgrade = false, ESP = false, Aura = false, Gate = false, AntiAFK = true,
   Obstacle = false, Finish = false, Claim = false, AutoHop = false,
-  Autopilot = true, AutoStage = true,
+  Autopilot = true, AutoStage = false,
 }
 local conns = {}
 local function track(c) table.insert(conns, c) return c end
@@ -1122,7 +1121,13 @@ local function tickUpgrade()
       lastUpgradeInfo = "nunggu koin cukup (koin " .. tostring(readNumber(CFG.Coins.get) or LWServer.coins or "?") .. ")"
       return
     end
-    lastUpgradeInfo = "harga tidak terbaca → giliran"
+    -- Belum sinkron harga: sync dulu via GetState, JANGAN spam rotate buta tiap 1 detik!
+    if os.clock() - (LWServer._lastProbe or 0) >= 3 then
+      LWServer._lastProbe = os.clock()
+      syncLWProfile()
+    end
+    lastUpgradeInfo = "menunggu sync harga (GetState)..."
+    return
   end
   rotateIndex = rotateIndex % #view + 1
   if buyItem(view[rotateIndex].src) then
@@ -1469,10 +1474,64 @@ end
 -- Autopilot: setir kanan/kiri (gerbang terbaik > hindari rintangan > ambil koin) + deteksi auto kill
 ---------------------------------------------------------------------------------------------------
 local AP = {
-  center = nil, halfWidth = CFG.Autopilot.halfWidth or 12, target = nil, reason = "belum jalan",
-  fwd = nil, right = nil, threats = 0, autoKillActive = false, obsCount = 0, coinCount = 0, gateText = nil,
+  center = 0, halfWidth = CFG.Autopilot.halfWidth or 14, target = nil, reason = "belum jalan",
+  fwd = Vector3.new(0, 0, 1), right = Vector3.new(-1, 0, 0), threats = 0, autoKillActive = false,
+  obsCount = 0, coinCount = 0, gateText = nil,
   everMoved = false, lastMovingAt = os.clock(), stopNotified = false,
+  lastZ = nil, steerDir = 0,
 }
+
+-- Native Last Warzone runner helpers: locate anchored Soldier_T1 (PlayerAvatar=true) & drive ReplicatedStorage.CampaignSteer
+local function getSquadRoot()
+  local cw = campaignWorld()
+  if cw then
+    local s1 = cw:FindFirstChild("Soldier_T1")
+    if s1 and s1:IsA("Model") then
+      local r = rootOf(s1)
+      if r and sane(r.Position) then return s1, s1:FindFirstChildOfClass("Humanoid"), r end
+    end
+    for _, ch in ipairs(cw:GetChildren()) do
+      if ch:IsA("Model") and ch:GetAttribute("PlayerAvatar") == true then
+        local r = rootOf(ch)
+        if r and sane(r.Position) then return ch, ch:FindFirstChildOfClass("Humanoid"), r end
+      end
+    end
+  end
+  return character()
+end
+
+local function setSteerDir(dir)
+  if AP.steerDir == dir then return end
+  AP.steerDir = dir
+  local rs = game:GetService("ReplicatedStorage")
+  local cs = rs:FindFirstChild("CampaignSteer")
+  local actL = cs and cs:FindFirstChild("MoveLeft")
+  local actR = cs and cs:FindFirstChild("MoveRight")
+  if actL and actR then
+    pcall(function() actL:Fire(dir < 0) end)
+    pcall(function() actR:Fire(dir > 0) end)
+    return
+  end
+  if VIM then
+    pcall(function()
+      VIM:SendKeyEvent(dir < 0, Enum.KeyCode.A, false, game)
+      VIM:SendKeyEvent(dir > 0, Enum.KeyCode.D, false, game)
+    end)
+  end
+end
+
+local function isSquadRunning(root, hum, fwd)
+  if not root or not sane(root.Position) then return false end
+  -- Lobby is at Z=-26.25, LobbyStart.Base at Z=+1.7; Z > 2.5 means squad is actively on the run track!
+  local z = root.Position.Z
+  local dz = AP.lastZ and (z - AP.lastZ) or 0
+  AP.lastZ = z
+  if z > 2.5 then return true end
+  if math.abs(dz) > 0.05 and dz > 0 then return true end
+  if root.AssemblyLinearVelocity:Dot(fwd) > 3 then return true end
+  if hum and hum.MoveDirection.Magnitude > 0.1 then return true end
+  return false
+end
 
 local function projectedHalf(obj, right)
   local cf, size
@@ -1488,69 +1547,56 @@ local function projectedHalf(obj, right)
 end
 
 local function apPlan()
-  local _, hum, root = character()
-  if not root then AP.target, AP.reason = nil, "karakter belum siap" return end
-  local fwd = runDirection(root, hum)
-  if not fwd then return end
+  local _, hum, root = getSquadRoot()
+  if not root then AP.target, AP.reason = nil, "squad belum siap" setSteerDir(0) return end
+  local fwd = runDirection(root, hum) or Vector3.new(0, 0, 1)
   local right = fwd:Cross(Vector3.new(0, 1, 0)).Unit
-  local moving = root.AssemblyLinearVelocity:Dot(fwd) > 3 or hum.MoveDirection.Magnitude > 0.1
+  local moving = isSquadRunning(root, hum, fwd)
 
-  -- auto kill detection runs even while standing (zombies can come to you)
+  -- auto kill detection (ignore pooled enemies parked at Y < -20)
   local threats = 0
   for model, h in pairs(zombies) do
     if model.Parent and h.Parent and h.Health > 0 then
       local rp = rootOf(model)
-      if rp and sane(rp.Position) and (rp.Position - root.Position).Magnitude <= CFG.KillAura.range then threats += 1 end
+      if rp and sane(rp.Position) and rp.Position.Y > -20 and (rp.Position - root.Position).Magnitude <= CFG.KillAura.range then threats += 1 end
     end
   end
 
-  -- stop detection: was running, now not running for stuckSeconds
   if moving then
     AP.everMoved, AP.lastMovingAt, AP.stopNotified = true, os.clock(), false
   elseif AP.everMoved and not AP.stopNotified and os.clock() - AP.lastMovingAt > CFG.Autopilot.stuckSeconds then
     AP.stopNotified = true
-    toast("Autopilot: karakter berhenti " .. CFG.Autopilot.stuckSeconds .. " dtk")
-    notify("stuck", "Karakter berhenti lari", string.format(
-      "Tidak bergerak maju selama %d detik (stage selesai, layar hasil, atau macet). Keputusan terakhir: %s.",
+    toast("Autopilot: squad berhenti " .. CFG.Autopilot.stuckSeconds .. " dtk")
+    notify("stuck", "Squad berhenti lari", string.format(
+      "Tidak bergerak maju selama %d detik (stage selesai, layar hasil, atau di lobby). Keputusan terakhir: %s.",
       CFG.Autopilot.stuckSeconds, AP.reason), "warn", nil, { important = true, cooldown = 120 })
   end
 
   if not moving then
-    AP.target, AP.reason = nil, "diam, menunggu karakter lari"
+    AP.target, AP.reason = nil, "di lobby, menunggu masuk lintasan (Z > 2.5)"
     AP.threats, AP.autoKillActive = threats, CFG.Autopilot.autoKill and threats > 0
+    setSteerDir(0)
     return
   end
   AP.fwd, AP.right = fwd, right
   local myX = root.Position:Dot(right)
-  AP.center = AP.center or myX
+  AP.center = 0 -- Track center is always X=0 in CampaignWorld
 
-  local best, value, _, _, row = bestGateAhead(root, fwd, right)
+  local best, value = bestGateAhead(root, fwd, right)
   local gateTarget
   if best then
-    local sum, minX, maxX = 0, math.huge, -math.huge
-    for _, g in ipairs(row) do
-      sum += g.x
-      minX = math.min(minX, g.x)
-      maxX = math.max(maxX, g.x)
-    end
-    AP.center = sum / #row
-    if not CFG.Autopilot.halfWidth then
-      local need = math.max(maxX - AP.center, AP.center - minX) + 3
-      if need > AP.halfWidth then AP.halfWidth = need end
-    end
     AP.gateText = string.format("%s → %d", best.text, value)
-    -- commit to the gate only when it is close; before that, coins and dodging decide
     if best.forward <= CFG.Gate.approach * 1.5 then gateTarget = best.x end
   else
     AP.gateText = nil
   end
 
   local obs = {}
-  if not State.Obstacle then -- when passing through obstacles there is nothing to dodge
+  if not State.Obstacle then
     for obj in pairs(obstacles) do
       if obj.Parent then
         local rp = rootOf(obj)
-        if rp and sane(rp.Position) then
+        if rp and sane(rp.Position) and rp.Position.Y > -20 then
           local rel = rp.Position - root.Position
           local f = rel:Dot(fwd)
           if f > 0 and f <= CFG.Autopilot.lookahead and math.abs(rel.Y) < 25 then
@@ -1564,7 +1610,7 @@ local function apPlan()
   for obj in pairs(coins) do
     if obj.Parent then
       local rp = rootOf(obj)
-      if rp and sane(rp.Position) then
+      if rp and sane(rp.Position) and rp.Position.Y > -20 then
         local rel = rp.Position - root.Position
         local f = rel:Dot(fwd)
         if f > 0 and f <= CFG.Autopilot.coinAhead and math.abs(rel.Y) < 25 then
@@ -1585,19 +1631,25 @@ local function apPlan()
   AP.autoKillActive = CFG.Autopilot.autoKill and threats > 0
 end
 
--- movement is applied every frame for a smooth slide; planning runs at 10 Hz in the scheduler
-track(RunService.Heartbeat:Connect(function(dt)
-  if not (State.Autopilot and AP.target and AP.right) then return end
-  local _, hum, root = character()
-  if not root then return end
-  local myX = root.Position:Dot(AP.right)
-  local nx = Logic.stepToward(myX, AP.target, CFG.Autopilot.maxSpeed * dt)
-  local dx = nx - myX
-  if math.abs(dx) < 0.05 then return end
-  if CFG.Autopilot.method == "move" then
-    hum:Move((AP.right * (dx > 0 and 1 or -1) + AP.fwd).Unit, false)
+-- Native CampaignSteer steering loop (MoveLeft/MoveRight InputAction — zero mouse/touch hijack!)
+track(RunService.Heartbeat:Connect(function()
+  if not (State.Autopilot and AP.target and AP.right) then
+    setSteerDir(0)
+    return
+  end
+  local _, _, root = getSquadRoot()
+  if not root or root.Position.Z <= 2.5 then
+    setSteerDir(0)
+    return
+  end
+  local myRight = root.Position:Dot(AP.right)
+  local dRight = AP.target - myRight
+  if math.abs(dRight) <= 0.65 then
+    setSteerDir(0)
+  elseif dRight > 0 then
+    setSteerDir(1) -- MoveRight
   else
-    root.CFrame = root.CFrame + AP.right * dx
+    setSteerDir(-1) -- MoveLeft
   end
 end))
 
@@ -1854,28 +1906,18 @@ end
 
 local function afkNudge(reason)
   local did = {}
+  -- Non-invasive nudge: avoid VirtualUser:CaptureController() & VIM:SendMouseMoveEvent() which hijack touch/mouse walk!
   if VirtualUser then
     if pcall(function()
-      VirtualUser:CaptureController()
-      VirtualUser:ClickButton2(Vector2.new(0, 0))
-    end) then table.insert(did, "VirtualUser") end
-    pcall(function()
-      VirtualUser:Button2Down(Vector2.new(0, 0), (workspace.CurrentCamera and workspace.CurrentCamera.CFrame or CFrame.new()))
+      local cf = workspace.CurrentCamera and workspace.CurrentCamera.CFrame or CFrame.new()
+      VirtualUser:Button2Down(Vector2.new(0, 0), cf)
       task.wait(0.05)
-      VirtualUser:Button2Up(Vector2.new(0, 0), (workspace.CurrentCamera and workspace.CurrentCamera.CFrame or CFrame.new()))
-    end)
-  end
-  if VIM then
-    if pcall(function()
-      local m = UserInputService:GetMouseLocation()
-      VIM:SendMouseMoveEvent(m.X + 1, m.Y, game)
-      task.wait(0.03)
-      VIM:SendMouseMoveEvent(m.X, m.Y, game)
-    end) then table.insert(did, "VIM") end
+      VirtualUser:Button2Up(Vector2.new(0, 0), cf)
+    end) then table.insert(did, "VirtualUser") end
   end
   Stats.afkNudges += 1
   AFK.lastNudge = os.clock()
-  AFK.lastWhat = (#did > 0 and table.concat(did, "+") or "GAGAL") .. " (" .. reason .. ")"
+  AFK.lastWhat = (#did > 0 and table.concat(did, "+") or "L1-only") .. " (" .. reason .. ")"
 end
 
 AFK.ownHandler = function(idleTime)
@@ -2029,10 +2071,9 @@ local function scanButtons()
 end
 
 local function isRunning()
-  local _, hum, root = character()
+  local _, hum, root = getSquadRoot()
   if not root then return false, hum end
-  local v = root.AssemblyLinearVelocity
-  return Vector3.new(v.X, 0, v.Z).Magnitude > 4 or hum.MoveDirection.Magnitude > 0.1, hum
+  return root.Position.Z > 2.5 or (hum and hum.MoveDirection.Magnitude > 0.1) or false, hum
 end
 
 local STAGE_WORD = { start = "MULAI", next = "LANJUT", retry = "ULANG", home = "KEMBALI" }
@@ -2712,8 +2753,8 @@ addButtons(pUp, {
     return ok and ("REV Lv" .. tostring(LWServer.revenueLevel or "?") .. " · Koin " .. tostring(LWServer.coins or "?")) or lastUpgradeInfo
   end },
   { text = "+PRAJURIT", color = T.cyan, fn = function()
-    local ok = buyItem(CFG.Upgrade.items[4])
-    return ok and ("Prajurit +" .. tostring(LWServer.bonusSoldiers or "?") .. " · Koin " .. tostring(LWServer.coins or "?")) or lastUpgradeInfo
+    local ok = buyItem({ label = "Prajurit", remote = buyUpgradeRemote, args = { "BonusSoldier", 0 } })
+    return ok and ("Prajurit +" .. tostring(LWServer.bonusSoldiers or "?") .. " · Gem " .. tostring(LWServer.diamonds or "?")) or lastUpgradeInfo
   end },
 })
 addButtons(pUp, {
@@ -3294,6 +3335,7 @@ local function destroy()
     end)
   end
   hubAlive = false
+  setSteerDir(0)
   for k in pairs(State) do State[k] = false end
   applyShield(false)
   restoreGhost()
