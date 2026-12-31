@@ -204,7 +204,7 @@ local CFG = {
     lookahead = 80,             -- studs scanned ahead for obstacles and coins
     dodgeMargin = 2.5,          -- extra clearance beside an obstacle
     laneStep = 1.5,             -- sideways sampling resolution (studs)
-    halfWidth = 10.5,           -- Verified from Data.GameConfig: PLAYER_MAX_RANGE(3.5) * SCALE(3) = 10.5 studs
+    halfWidth = 13.0,           -- Verified from Data.GameConfig: ROAD_HALF_W(4.5) * SCALE(3) = 13.5 minus 0.5 rail
     maxSpeed = 30,              -- sideways studs per second
     coinAhead = 50,
     autoKill = true,            -- run kill aura automatically while targets are in range
@@ -1313,7 +1313,8 @@ function Squad.getArenaHalfWidth()
         local sz = d.Size
         -- Verified from Track.env_04_Winter: road Chunk_2/Chunk_3 have size.X=33.2, size.Z>=40
         if sz.X >= 18 and sz.X <= 42 and sz.Z >= 40 and math.abs(d.Position.X) < 5 then
-          bestHalf = math.clamp(math.min(sz.X * 0.5 - 3.0, 12.2), 10.5, 12.2)
+          -- Full playable width up to ROAD_HALF_W*SCALE (13.5) minus thin 0.5-stud rail so squad can go mentok kiri/kanan!
+          bestHalf = math.clamp(math.min(sz.X * 0.5 - 2.0, 13.0), 10.5, 13.0)
           Squad.arenaTrack = tr
           Squad.arenaHalf = bestHalf
           return bestHalf
@@ -1706,7 +1707,7 @@ local function bestGateAhead(root, fwd, right)
     if label.Parent then
       local op, n = Logic.parseGate(label.Text)
       local part = op and gatePart(label)
-      if part and sane(part.Position) then
+      if part and sane(part.Position) and part.Position.Y > -20 then
         local rel = part.Position - root.Position
         table.insert(items, { op = op, n = n, part = part, text = label.Text, forward = rel:Dot(fwd),
           lateral = rel:Dot(right), x = part.Position:Dot(right) })
@@ -1864,11 +1865,14 @@ local function apPlan()
   AP.center = 0 -- Track center is always X=0 in CampaignWorld
   AP.halfWidth = Squad.getArenaHalfWidth()
 
-  local best, value = bestGateAhead(root, fwd, right)
-  local gateTarget
+  local best, value, cnt, _, gateRow = bestGateAhead(root, fwd, right)
+  local gateTarget, gateForward
   if best then
     AP.gateText = string.format("%s → %d", best.text, value)
-    if best.forward <= CFG.Gate.approach * 1.5 then gateTarget = best.x end
+    -- Only steer INTO a gate if it increases squad (e.g. +1, +2, x1.5, x2); ignore/avoid negative gates!
+    if value >= (cnt or 1) and best.forward <= CFG.Gate.approach * 1.5 then
+      gateTarget, gateForward = best.x, best.forward
+    end
   else
     AP.gateText = nil
   end
@@ -1878,13 +1882,15 @@ local function apPlan()
   local shootMode = CFG.Autopilot.combatMode ~= "dodge_only"
   local bMode = CFG.Autopilot.barrelMode or "smart"
   local dodgeDist = CFG.Autopilot.dodgeDist or 18
+  local barrelDodgeDist = math.max(dodgeDist + 8, 26) -- only dodge skipped barrels when actually close, NOT behind +1/+2 gates!
   local shootRange = CFG.Autopilot.shootRange or 115
-  local totalDPS, liveSq, _, startSq, spreadHalf = Squad.getDPS()
+  local totalDPS, liveSq, _, startSq = Squad.getDPS()
   AP.liveSquad, AP.startSquad, AP.totalDPS = liveSq, startSq, totalDPS
   AP.skippedBarrel = nil
-  local dynMargin = math.max(CFG.Autopilot.dodgeMargin, math.min(spreadHalf * 0.45, 3.2))
+  -- Tight, realistic margin (1.6 studs) so squad can slide flush ("mentok kanan/kiri") to rails, LaneDividerWall & Gates
+  local dynMargin = 1.6
 
-  -- 1. Scan obstacles, LaneDividerWall (full projected forward span for Part or Model!), & barrels
+  -- 1. Scan obstacles, LaneDividerWall (thin 0.4-stud divider), & barrels (depth-aware so behind-gate barrels don't block gates!)
   for obj in pairs(obstacles) do
     if obj.Parent then
       local lname = string.lower(obj.Name)
@@ -1894,10 +1900,10 @@ local function apPlan()
         local rel = pos - root.Position
         local f = rel:Dot(fwd)
         if isDivider then
-          -- Verified from tree.txt: LaneDividerWall spans f ± projectedHalf(obj, fwd)
+          -- Thin lane divider (size.X=0.4): only keep center off the 0.4-stud blade itself, never block adjacent lanes!
           local fHalf = projectedHalf(obj, fwd)
-          if (f + fHalf) >= -2 and (f - fHalf) <= 32 then
-            table.insert(obs, { x = pos:Dot(right), half = math.max(0.8, projectedHalf(obj, right)) })
+          if (f + fHalf) >= -1 and (f - fHalf) <= 14 then
+            table.insert(obs, { x = pos:Dot(right), half = math.max(0.25, projectedHalf(obj, right)), forward = math.max(0, f - fHalf) })
           end
         elseif f > 0 and f <= shootRange and math.abs(rel.Y) < 25 then
           local ox = pos:Dot(right)
@@ -1923,11 +1929,29 @@ local function apPlan()
             if not bestBarrel or f < bestBarrel.forward then
               bestBarrel = { x = ox, forward = f, kind = "barrel" }
             end
-          elseif (isBarrel and (f <= dodgeDist or ((bMode == "smart" or bMode == "dodge") and f <= CFG.Autopilot.lookahead)))
-            or ((not State.Obstacle) and f <= CFG.Autopilot.lookahead) then
-            table.insert(obs, { x = ox, half = projectedHalf(obj, right) })
+          elseif isBarrel then
+            -- Only dodge skipped/close barrels when within barrelDodgeDist (26 st) AND not behind a closer +1/+2 gate!
+            local behindGate = gateForward and (f > gateForward + 1)
+            if f <= barrelDodgeDist and not behindGate then
+              table.insert(obs, { x = ox, half = projectedHalf(obj, right), forward = f })
+            end
+          elseif (not State.Obstacle) and f <= CFG.Autopilot.lookahead then
+            local behindGate = gateForward and (f > gateForward + 1)
+            if not behindGate then
+              table.insert(obs, { x = ox, half = projectedHalf(obj, right), forward = f })
+            end
           end
         end
+      end
+    end
+  end
+
+  -- Treat EVERY negative gate in the approaching row as an obstacle so dodging never steers into -N / ÷2
+  if gateRow then
+    local baseCnt = cnt or 1
+    for _, g in ipairs(gateRow) do
+      if g.forward <= 30 and Logic.applyGate(g.op, g.n, baseCnt) < baseCnt then
+        table.insert(obs, { x = g.x, half = 3.5, forward = g.forward })
       end
     end
   end
@@ -2049,7 +2073,9 @@ track(RunService.Heartbeat:Connect(function()
   end
   local myRight = root.Position:Dot(AP.right)
   local dRight = AP.target - myRight
-  if math.abs(dRight) <= 0.85 then
+  -- Schmitt hysteresis (start > 0.65, stop <= 0.35): flush alignment ("mentok rata") with zero low-FPS oscillation
+  local dead = (AP.steerDir ~= 0) and 0.35 or 0.65
+  if math.abs(dRight) <= dead then
     setSteerDir(0)
   elseif dRight > 0 then
     setSteerDir(1) -- MoveRight
