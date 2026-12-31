@@ -180,9 +180,13 @@ local CFG = {
   },
   Autopilot = {
     method = "cframe",          -- "cframe" = smooth sideways slide, "move" = Humanoid:Move sideways input
+    combatMode = "shoot_dodge", -- "shoot_dodge" = TEMBAK & HINDARI | "dodge_only" = HINDARI SAJA
+    barrelMode = "shoot",       -- "shoot" = TEMBAK BARREL | "dodge" = HINDARI BARREL
+    shootRange = 115,           -- studs ahead to align & shoot zombies/barrels
+    dodgeDist = 18,             -- studs ahead to switch from shooting to dodging sideways
     lookahead = 80,             -- studs scanned ahead for obstacles and coins
     dodgeMargin = 2.5,          -- extra clearance beside an obstacle
-    laneStep = 2,               -- sideways sampling resolution (studs)
+    laneStep = 1.5,             -- sideways sampling resolution (studs)
     halfWidth = 10.5,           -- Verified from Data.GameConfig: PLAYER_MAX_RANGE(3.5) * SCALE(3) = 10.5 studs
     maxSpeed = 30,              -- sideways studs per second
     coinAhead = 50,
@@ -452,6 +456,12 @@ function Logic.chooseLane(o)
     if f then return f, "dodge" end
     return cur, "blocked"
   end
+  if o.shootTarget then
+    local sx = Logic.clamp(o.shootTarget.x, lo, hi)
+    if not blocked(sx) then
+      return sx, o.shootTarget.kind == "barrel" and "shoot_barrel" or "shoot_zombie"
+    end
+  end
   local bestCoin
   for _, c in ipairs(o.coins) do
     local x = Logic.clamp(c.x, lo, hi)
@@ -613,7 +623,7 @@ local queueOnTeleport = typeof(queue_on_teleport) == "function" and queue_on_tel
 
 local hubAlive = true
 local State = {
-  God = false, Farm = false, Upgrade = false, ESP = false, Aura = false, Gate = false, AntiAFK = true,
+  God = false, Farm = false, Upgrade = false, ESP = true, Aura = false, Gate = false, AntiAFK = true,
   Obstacle = false, Finish = false, Claim = false, AutoHop = false,
   Autopilot = true, AutoStage = false,
 }
@@ -1187,58 +1197,116 @@ local function clearEsp(model)
 end
 local function clearAllEsp() for m in pairs(espItems) do clearEsp(m) end end
 
+local getSquadRoot -- forward-declared so tickESP can measure stud distance from Soldier_T1
+
+local function modelCenter(obj)
+  if not obj then return nil end
+  if obj:IsA("BasePart") then return obj.Position end
+  local ok, cf = pcall(obj.GetBoundingBox, obj)
+  if ok and cf and sane(cf.Position) then return cf.Position end
+  local r = rootOf(obj)
+  return r and r.Position or nil
+end
+
 local function tickESP()
-  local _, _, root = character()
-  local origin = root and root.Position or workspace.CurrentCamera.CFrame.Position
+  local _, _, sqRoot = getSquadRoot()
+  local origin = (sqRoot and sane(sqRoot.Position)) and sqRoot.Position
+    or (workspace.CurrentCamera and workspace.CurrentCamera.CFrame.Position or Vector3.zero)
   local list = {}
+  local seenModels = {}
+
+  -- 1. Active Zombies / Enemies (filter out pooled models parked at Y <= -20)
   for model, hum in pairs(zombies) do
     if model.Parent and hum.Parent and hum.Health > 0 then
       local part = rootOf(model)
-      if part and sane(part.Position) then
-        local d = (part.Position - origin).Magnitude
-        if d <= CFG.Zombie.espRange then table.insert(list, { model = model, hum = hum, part = part, d = d })
-        else clearEsp(model) end
+      local pos = modelCenter(model) or (part and part.Position)
+      if part and pos and sane(pos) and pos.Y > -20 then
+        local d = (pos - origin).Magnitude
+        if d <= CFG.Zombie.espRange then
+          seenModels[model] = true
+          local shortName = string.gsub(model.Name, "^EnemyGroup_", "")
+          shortName = string.gsub(shortName, "Enemy$", "")
+          table.insert(list, { model = model, part = part, d = d, kind = "zombie", label = shortName ~= "" and shortName or "Zombie", hp = hum.Health })
+        else
+          clearEsp(model)
+        end
+      else
+        clearEsp(model)
       end
     else
       clearEsp(model)
       if not model.Parent then zombies[model] = nil end
     end
   end
+
+  -- 2. Active Barrels (Y > -20)
+  for obj in pairs(obstacles) do
+    if obj.Parent and not seenModels[obj] and string.find(string.lower(obj.Name), "barrel", 1, true) then
+      local part = rootOf(obj)
+      local pos = modelCenter(obj) or (part and part.Position)
+      if part and pos and sane(pos) and pos.Y > -20 then
+        local d = (pos - origin).Magnitude
+        if d <= CFG.Zombie.espRange then
+          seenModels[obj] = true
+          table.insert(list, { model = obj, part = part, d = d, kind = "barrel", label = "BARREL" })
+        else
+          clearEsp(obj)
+        end
+      else
+        clearEsp(obj)
+      end
+    end
+  end
+
+  -- Clean up any despawned ESP items
+  for m in pairs(espItems) do
+    if not seenModels[m] then clearEsp(m) end
+  end
+
   table.sort(list, function(a, b) return a.d < b.d end)
   for i, z in ipairs(list) do
     local e = espItems[z.model]
     if not e then
       e = {}
       local bb = Instance.new("BillboardGui")
-      bb.Size = UDim2.new(0, 140, 0, 34)
-      bb.StudsOffset = Vector3.new(0, 3.5, 0)
+      bb.Size = UDim2.new(0, 150, 0, 38)
+      bb.StudsOffset = Vector3.new(0, 4.2, 0)
       bb.AlwaysOnTop = true
       bb.LightInfluence = 0
       local label = Instance.new("TextLabel")
       label.Size = UDim2.new(1, 0, 1, 0)
       label.BackgroundTransparency = 1
-      label.Font = Enum.Font.GothamBold
-      label.TextSize = 12
-      label.TextColor3 = Color3.fromRGB(255, 80, 80)
-      label.TextStrokeTransparency = 0.3
+      label.Font = Enum.Font.GothamBlack
+      label.TextSize = 13
+      label.TextStrokeColor3 = Color3.new(0, 0, 0)
+      label.TextStrokeTransparency = 0.15
       label.Parent = bb
       bb.Parent = espFolder
       e.bb, e.label = bb, label
       espItems[z.model] = e
     end
     e.bb.Adornee = z.part
-    e.label.Text = string.format("%s\n%.0f HP | %.0fm", z.model.Name, z.hum.Health, z.d)
+    local col
+    if z.kind == "barrel" then
+      col = Color3.fromRGB(255, 200, 50)
+      e.label.Text = string.format("BARREL\n%.0f stud", z.d)
+    else
+      col = (z.d <= 20) and Color3.fromRGB(255, 60, 60)
+        or ((z.d <= 55) and Color3.fromRGB(255, 145, 50) or Color3.fromRGB(255, 230, 90))
+      e.label.Text = string.format("%s\n%.0f stud", z.label, z.d)
+    end
+    e.label.TextColor3 = col
     if i <= MAX_HIGHLIGHTS then
       if not e.hl then
         local hl = Instance.new("Highlight")
-        hl.FillColor = Color3.fromRGB(255, 40, 40)
-        hl.FillTransparency = 0.6
+        hl.FillTransparency = 0.62
         hl.OutlineColor = Color3.fromRGB(255, 255, 255)
         hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
         hl.Adornee = z.model
         hl.Parent = espFolder
         e.hl = hl
       end
+      e.hl.FillColor = col
     elseif e.hl then
       e.hl:Destroy()
       e.hl = nil
@@ -1437,7 +1505,7 @@ local function runDirection(root, hum)
   if typeof(CFG.Gate.forward) == "Vector3" then
     return Vector3.new(CFG.Gate.forward.X, 0, CFG.Gate.forward.Z).Unit
   end
-  local md = hum.MoveDirection
+  local md = (hum and hum.MoveDirection) or Vector3.zero
   local v = (md.Magnitude > 0.1) and md or root.CFrame.LookVector
   v = Vector3.new(v.X, 0, v.Z)
   if v.Magnitude < 1e-3 then return nil end
@@ -1504,7 +1572,7 @@ local AP = {
 }
 
 -- Native Last Warzone runner helpers: locate anchored Soldier_T1 (PlayerAvatar=true) & drive ReplicatedStorage.CampaignSteer
-local function getSquadRoot()
+getSquadRoot = function()
   local cw = campaignWorld()
   if cw then
     local s1 = cw:FindFirstChild("Soldier_T1")
@@ -1534,25 +1602,24 @@ local function setSteerDir(dir)
     pcall(function() actR:Fire(dir > 0) end)
     return
   end
-  if VIM then
+  local okV, vimSvc = pcall(game.GetService, game, "VirtualInputManager")
+  if okV and vimSvc then
     pcall(function()
-      VIM:SendKeyEvent(dir < 0, Enum.KeyCode.A, false, game)
-      VIM:SendKeyEvent(dir > 0, Enum.KeyCode.D, false, game)
+      vimSvc:SendKeyEvent(dir < 0, Enum.KeyCode.A, false, game)
+      vimSvc:SendKeyEvent(dir > 0, Enum.KeyCode.D, false, game)
     end)
   end
 end
 
-local function isSquadRunning(root, hum, fwd)
-  if not root or not sane(root.Position) then return false end
+local function isSquadRunning(root)
+  if not root or not sane(root.Position) then return false, false end
   -- Verified from Shared.LobbyBounds: spawn=-26.25, railStop=-1.5, line=0, gate=15.9
   local z = root.Position.Z
   local dz = AP.lastZ and (z - AP.lastZ) or 0
   AP.lastZ = z
-  if z > 0.5 then return true end
-  if math.abs(dz) > 0.05 and dz > 0 then return true end
-  if root.AssemblyLinearVelocity:Dot(fwd) > 3 then return true end
-  if hum and hum.MoveDirection.Magnitude > 0.1 then return true end
-  return false
+  local onTrack = z > 0.5
+  local advancing = onTrack and (dz > 0.05)
+  return onTrack, advancing
 end
 
 local function projectedHalf(obj, right)
@@ -1573,7 +1640,7 @@ local function apPlan()
   if not root then AP.target, AP.reason = nil, "squad belum siap" setSteerDir(0) return end
   local fwd = runDirection(root, hum) or Vector3.new(0, 0, 1)
   local right = fwd:Cross(Vector3.new(0, 1, 0)).Unit
-  local moving = isSquadRunning(root, hum, fwd)
+  local onTrack, advancing = isSquadRunning(root)
 
   -- auto kill detection (ignore pooled enemies parked at Y < -20)
   local threats = 0
@@ -1584,18 +1651,18 @@ local function apPlan()
     end
   end
 
-  if moving then
+  if advancing then
     AP.everMoved, AP.lastMovingAt, AP.stopNotified = true, os.clock(), false
-  elseif AP.everMoved and not AP.stopNotified and os.clock() - AP.lastMovingAt > CFG.Autopilot.stuckSeconds then
+  elseif onTrack and AP.everMoved and not AP.stopNotified and os.clock() - AP.lastMovingAt > CFG.Autopilot.stuckSeconds then
     AP.stopNotified = true
     toast("Autopilot: squad berhenti " .. CFG.Autopilot.stuckSeconds .. " dtk")
     notify("stuck", "Squad berhenti lari", string.format(
-      "Tidak bergerak maju selama %d detik (stage selesai, layar hasil, atau di lobby). Keputusan terakhir: %s.",
+      "Tidak bergerak maju selama %d detik (stage selesai, layar hasil, atau macet). Keputusan terakhir: %s.",
       CFG.Autopilot.stuckSeconds, AP.reason), "warn", nil, { important = true, cooldown = 120 })
   end
 
-  if not moving then
-    AP.target, AP.reason = nil, "di lobby, menunggu masuk lintasan (Z > 2.5)"
+  if not onTrack then
+    AP.target, AP.reason = nil, "di lobby, menunggu masuk lintasan (Z > 0.5)"
     AP.threats, AP.autoKillActive = threats, CFG.Autopilot.autoKill and threats > 0
     setSteerDir(0)
     return
@@ -1614,29 +1681,76 @@ local function apPlan()
   end
 
   local obs = {}
-  if not State.Obstacle then
-    for obj in pairs(obstacles) do
-      if obj.Parent then
-        local rp = rootOf(obj)
-        if rp and sane(rp.Position) and rp.Position.Y > -20 then
-          local rel = rp.Position - root.Position
-          local f = rel:Dot(fwd)
-          if f > 0 and f <= CFG.Autopilot.lookahead and math.abs(rel.Y) < 25 then
-            table.insert(obs, { x = rp.Position:Dot(right), half = projectedHalf(obj, right) })
+  local bestBarrel, bestZombie
+  local shootMode = CFG.Autopilot.combatMode ~= "dodge_only"
+  local shootBarrel = shootMode and (CFG.Autopilot.barrelMode ~= "dodge")
+  local dodgeDist = CFG.Autopilot.dodgeDist or 18
+  local shootRange = CFG.Autopilot.shootRange or 115
+
+  -- 1. Scan obstacles & barrels: shoot barrels in range, dodge close barrels or LaneDividerWall
+  for obj in pairs(obstacles) do
+    if obj.Parent then
+      local pos = modelCenter(obj)
+      if pos and sane(pos) and pos.Y > -20 then
+        local rel = pos - root.Position
+        local f = rel:Dot(fwd)
+        if f > 0 and f <= shootRange and math.abs(rel.Y) < 25 then
+          local ox = pos:Dot(right)
+          local isBarrel = string.find(string.lower(obj.Name), "barrel", 1, true) ~= nil
+          if isBarrel and shootBarrel and f > dodgeDist and f <= 85 then
+            if not bestBarrel or f < bestBarrel.forward then
+              bestBarrel = { x = ox, forward = f, kind = "barrel" }
+            end
+          elseif (isBarrel and f <= dodgeDist) or ((not State.Obstacle) and f <= CFG.Autopilot.lookahead) then
+            table.insert(obs, { x = ox, half = projectedHalf(obj, right) })
           end
         end
       end
     end
   end
+
+  -- 2. Scan active Zombies: align to shoot in shootRange, dodge sideways when < dodgeDist!
+  for model, h in pairs(zombies) do
+    if model.Parent and h.Parent and h.Health > 0 then
+      local pos = modelCenter(model)
+      if pos and sane(pos) and pos.Y > -20 then
+        local rel = pos - root.Position
+        local f = rel:Dot(fwd)
+        if f > 0 and f <= shootRange and math.abs(rel.Y) < 25 then
+          local zx = pos:Dot(right)
+          if f <= dodgeDist then
+            -- Too close: dodge sideways (kiting) so squad doesn't collide!
+            table.insert(obs, { x = zx, half = math.min(4.0, projectedHalf(model, right)) })
+          elseif shootMode then
+            if not bestZombie or f < bestZombie.forward then
+              bestZombie = { x = zx, forward = f, kind = "zombie" }
+            end
+          end
+        end
+      end
+    end
+  end
+
+  -- Priority for shooting target: Barrel within 60 studs > nearest Zombie ahead > farther Barrel
+  local shootTarget
+  if bestBarrel and (not bestZombie or bestBarrel.forward <= 60 or bestBarrel.forward < bestZombie.forward) then
+    shootTarget = bestBarrel
+  elseif bestZombie then
+    shootTarget = bestZombie
+  else
+    shootTarget = bestBarrel
+  end
+  AP.targetDist = shootTarget and math.floor(shootTarget.forward + 0.5) or nil
+
   local cs = {}
   for obj in pairs(coins) do
     if obj.Parent then
-      local rp = rootOf(obj)
-      if rp and sane(rp.Position) and rp.Position.Y > -20 then
-        local rel = rp.Position - root.Position
+      local pos = modelCenter(obj)
+      if pos and sane(pos) and pos.Y > -20 then
+        local rel = pos - root.Position
         local f = rel:Dot(fwd)
         if f > 0 and f <= CFG.Autopilot.coinAhead and math.abs(rel.Y) < 25 then
-          table.insert(cs, { x = rp.Position:Dot(right), forward = f })
+          table.insert(cs, { x = pos:Dot(right), forward = f })
         end
       end
     end
@@ -1644,7 +1758,7 @@ local function apPlan()
 
   local target, reason = Logic.chooseLane({
     center = AP.center, halfWidth = AP.halfWidth, step = CFG.Autopilot.laneStep, margin = CFG.Autopilot.dodgeMargin,
-    current = myX, gateTarget = gateTarget, obstacles = obs, coins = cs,
+    current = myX, gateTarget = gateTarget, shootTarget = shootTarget, obstacles = obs, coins = cs,
   })
   AP.target, AP.reason = target, reason
   AP.obsCount, AP.coinCount = #obs, #cs
@@ -1675,18 +1789,18 @@ track(RunService.Heartbeat:Connect(function()
   end
 end))
 
-local REASONS = { gate = "ke gerbang terbaik", ["gate+dodge"] = "ke gerbang, menghindar dulu", dodge = "menghindari rintangan",
-  coin = "ambil koin", hold = "tetap di jalur", blocked = "semua jalur terhalang" }
+local REASONS = {
+  gate = "ke gerbang terbaik", ["gate+dodge"] = "ke gerbang, menghindar dulu",
+  shoot_zombie = "bidik & tembak zombie", shoot_barrel = "bidik & pecahkan barrel",
+  dodge = "menghindari tabrakan", coin = "ambil koin", hold = "tetap di jalur", blocked = "semua jalur terhalang",
+}
 local function apStatus()
   local parts = { REASONS[AP.reason] or AP.reason }
-  if AP.gateText then table.insert(parts, "gerbang " .. AP.gateText) end
-  table.insert(parts, string.format("rintangan %d · koin %d · lebar ±%.0f", AP.obsCount, AP.coinCount, AP.halfWidth))
-  if CFG.Autopilot.autoKill then
-    local ready = auraReady()
-    table.insert(parts, AP.autoKillActive and (ready and ("AUTO KILL " .. AP.threats .. " target") or "ada target, kill aura LOCKED")
-      or "auto kill siaga")
+  if AP.targetDist and (AP.reason == "shoot_zombie" or AP.reason == "shoot_barrel") then
+    parts[1] = parts[1] .. " (" .. AP.targetDist .. " stud)"
   end
-  if State.Obstacle then table.insert(parts, "tembus rintangan aktif") end
+  if AP.gateText then table.insert(parts, "gerbang " .. AP.gateText) end
+  table.insert(parts, string.format("bahaya %d · koin %d · ±%.1f stud", AP.obsCount, AP.coinCount, AP.halfWidth))
   return table.concat(parts, " · ")
 end
 
@@ -2720,11 +2834,11 @@ local pSrv = makePage("Server", T.cyan)
 local pSet = makePage("Settings", T.pink)
 local pInfo = makePage("Info", T.off)
 
-addToggle(pFarm, "Autopilot", "Autopilot pintar", apStatus, function(on) if not on then AP.target = nil end end)
-addOption(pFarm, "Metode setir", function() return CFG.Autopilot.method == "cframe" and "GESER HALUS" or "INPUT GERAK" end,
-  function() CFG.Autopilot.method = (CFG.Autopilot.method == "cframe") and "move" or "cframe" end)
-addOption(pFarm, "Auto kill otomatis", function() return CFG.Autopilot.autoKill and "YA" or "TIDAK" end,
-  function() CFG.Autopilot.autoKill = not CFG.Autopilot.autoKill end)
+addToggle(pFarm, "Autopilot", "Autopilot pintar (Tembak & Hindari)", apStatus, function(on) if not on then AP.target = nil setSteerDir(0) end end)
+addOption(pFarm, "Mode tempur", function() return CFG.Autopilot.combatMode == "dodge_only" and "HINDARI SAJA" or "TEMBAK & HINDARI" end,
+  function() CFG.Autopilot.combatMode = (CFG.Autopilot.combatMode == "dodge_only") and "shoot_dodge" or "dodge_only" end)
+addOption(pFarm, "Mode barrel", function() return CFG.Autopilot.barrelMode == "dodge" and "HINDARI BARREL" or "TEMBAK BARREL" end,
+  function() CFG.Autopilot.barrelMode = (CFG.Autopilot.barrelMode == "dodge") and "shoot" or "dodge" end)
 addToggle(pFarm, "AutoStage", "Auto mulai / lanjut / ulang stage", stageStatus)
 addOption(pFarm, "Setelah stage", function() return CFG.Stage.mode == "ulang" and "ULANG DULU" or "LANJUT DULU" end,
   function() CFG.Stage.mode = (CFG.Stage.mode == "ulang") and "lanjut" or "ulang" end)
