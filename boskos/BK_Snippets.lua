@@ -1,15 +1,18 @@
 --[[
-  BK_Snippets.lua — Live data & remote snippet exporter for Simulator Bos Kos / Juragan Kost Simulator
+  BK_Snippets.lua (v1.3) — Live data, GUI tree & screen watcher exporter for Simulator Bos Kos
   PlaceId: 80903798759215
 
   Saves ready-to-use files to executor workspace (AxaHub/BosKos_Snippets/, with flat fallback BK_Snippets_*):
     - BK_RemotesSnippet.lua   ready-to-paste Luau remote & ProximityPrompt snippets discovered live
-    - BK_Profile.json         live LocalPlayer leaderstats, ValueBase & attributes snapshot
-    - BK_GameData.json        exported live data tables from ReplicatedStorage ModuleScripts (require)
+    - BK_Profile.json         live LocalPlayer attributes, Plot Lots & JuraganKost buttons snapshot
+    - BK_GameData.json        exported live data tables from ReplicatedStorage.Shared ModuleScripts
+    - BK_SharedRemotes.json   dedicated Shared.Remotes + KostRequest:InvokeServer("State") snapshot
+    - BK_GuiDump.txt          full PlayerGui.JuraganKost GUI tree (Name, Class, Visible, Text, Color, Pos/Size)
+    - BK_Screen_<Name>.txt    auto-captured live GUI tree whenever PayScreen / CheckScreen / RepairScreen / KostPanel opens!
     - SUMMARY_BK.txt          concise summary of remotes, prompts, stats & saved paths (copied to clipboard)
 
   Runtime API via getgenv().BK_Snippets:
-    BK.saveAll(), BK.printStats()
+    BK.saveAll(), BK.dumpJuraganGui(), BK.watchScreens(), BK.stopWatch(), BK.printStats()
 ]]
 
 local RS = game:GetService("ReplicatedStorage")
@@ -132,7 +135,10 @@ local function isDataModule(name)
   return false
 end
 
-local BK = { profile = {}, remotes = {}, prompts = {}, savedPaths = {} }
+local BK = { profile = {}, remotes = {}, prompts = {}, savedPaths = {}, _watchConns = {}, _lastWatch = {} }
+if getgenv and type(getgenv().BK_Snippets) == "table" and type(getgenv().BK_Snippets.stopWatch) == "function" then
+  pcall(getgenv().BK_Snippets.stopWatch)
+end
 
 function BK.collectProfile()
   local prof = {
@@ -326,6 +332,133 @@ function BK.printStats()
   print("====================================================")
 end
 
+function BK.dumpGuiSubtree(root, maxLines, maxDepth)
+  if not root then return "-- (root nil)" end
+  local out, cnt, trunc = {}, 0, false
+  maxLines = maxLines or 3500
+  maxDepth = maxDepth or 14
+
+  local function fmtColor(c)
+    if typeof(c) ~= "Color3" then return "" end
+    return string.format(" rgb(%d,%d,%d)", math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
+  end
+
+  local function walk(inst, depth)
+    if trunc or depth > maxDepth then return end
+    cnt += 1
+    if cnt % 200 == 0 then task.wait() end
+    if cnt > maxLines then trunc = true; return end
+    local okC, cls, nm = pcall(function() return inst.ClassName, inst.Name end)
+    if not okC then return end
+    local info = string.rep("  ", depth) .. tostring(nm) .. " [" .. tostring(cls) .. "]"
+    if inst:IsA("GuiObject") then
+      local okV, vis = pcall(function() return inst.Visible end)
+      if okV then info = info .. (vis and " vis=1" or " vis=0") end
+      local okP, ap, as = pcall(function() return inst.AbsolutePosition, inst.AbsoluteSize end)
+      if okP and ap and as then
+        info = info .. string.format(" rect=(%.0f,%.0f %.0fx%.0f)", ap.X, ap.Y, as.X, as.Y)
+      end
+      local okBg, bg, tr = pcall(function() return inst.BackgroundColor3, inst.BackgroundTransparency end)
+      if okBg and tr and tr < 0.99 then info = info .. fmtColor(bg) end
+    end
+    if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
+      local okT, txt = pcall(function() return inst.Text end)
+      if okT and type(txt) == "string" and txt ~= "" then
+        if #txt > 80 then txt = string.sub(txt, 1, 80) .. "..." end
+        info = info .. " text=" .. quote(txt)
+      end
+    end
+    local okA, attrs = pcall(inst.GetAttributes, inst)
+    if okA and type(attrs) == "table" and next(attrs) ~= nil then
+      local ap = {}
+      for k, v in pairs(attrs) do table.insert(ap, tostring(k) .. "=" .. tostring(v)) end
+      table.sort(ap)
+      info = info .. " @{" .. table.concat(ap, ", ") .. "}"
+    end
+    table.insert(out, info)
+    local okCh, kids = pcall(inst.GetChildren, inst)
+    if okCh and type(kids) == "table" then
+      for _, ch in ipairs(kids) do walk(ch, depth + 1) end
+    end
+  end
+
+  table.insert(out, "-- GUI Dump: " .. pathOf(root) .. " | UTC: " .. os.date("!%Y-%m-%d %H:%M:%S"))
+  walk(root, 0)
+  if trunc then table.insert(out, "-- TRUNCATED at " .. tostring(maxLines) .. " lines") end
+  return table.concat(out, "\n"), #out
+end
+
+function BK.dumpJuraganGui()
+  local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+  local jk = pg and pg:FindFirstChild("JuraganKost")
+  if not jk then return false, "PlayerGui.JuraganKost tidak ditemukan", nil, 0 end
+  local txt, lineN = BK.dumpGuiSubtree(jk, 3500, 14)
+  local ok, err, savedPath = writeOut("BK_GuiDump.txt", txt)
+  return ok, err, savedPath, lineN
+end
+
+function BK.stopWatch()
+  if type(BK._watchConns) == "table" then
+    for _, c in ipairs(BK._watchConns) do pcall(function() c:Disconnect() end) end
+    table.clear(BK._watchConns)
+  end
+end
+
+-- Auto-capture live GUI tree saat PayScreen / CheckScreen / RepairScreen / KostPanel / Shop / Phone / Receipt muncul atau Visible=true!
+function BK.watchScreens()
+  BK.stopWatch()
+  local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+  local jk = pg and pg:FindFirstChild("JuraganKost")
+  local canvas = jk and jk:FindFirstChild("Canvas")
+  local targetRoot = canvas or jk
+  if not targetRoot then return false end
+
+  local function isTargetScreen(nm)
+    local lo = string.lower(tostring(nm or ""))
+    return lo == "payscreen" or lo == "checkscreen" or lo == "repairscreen"
+      or lo == "receipt" or lo == "kostpanel" or lo == "shop" or lo == "phone"
+      or string.find(lo, "screen", 1, true) ~= nil or string.find(lo, "pay", 1, true) ~= nil
+      or string.find(lo, "panel", 1, true) ~= nil
+  end
+
+  local function captureScreen(ch)
+    if not ch or not ch.Parent then return end
+    local nm = tostring(ch.Name or "Screen")
+    local now = os.clock()
+    if (now - (BK._lastWatch[nm] or 0)) < 1.5 then return end
+    BK._lastWatch[nm] = now
+    task.delay(0.35, function()
+      if not ch or not ch.Parent then return end
+      local safe = nm:gsub("[^%w_]", "_")
+      local txt, ln = BK.dumpGuiSubtree(ch, 2000, 12)
+      local ok, _, sp = writeOut("BK_Screen_" .. safe .. ".txt", txt)
+      if ok then
+        print(string.format("[BK_Snippets] Auto-captured %s (%d lines) -> %s", nm, ln, tostring(sp)))
+      end
+    end)
+  end
+
+  local function hookVisible(ch)
+    if ch:IsA("GuiObject") and isTargetScreen(ch.Name) then
+      table.insert(BK._watchConns, ch:GetPropertyChangedSignal("Visible"):Connect(function()
+        if ch.Visible then captureScreen(ch) end
+      end))
+    end
+  end
+
+  for _, existing in ipairs(targetRoot:GetChildren()) do
+    hookVisible(existing)
+  end
+  table.insert(BK._watchConns, targetRoot.ChildAdded:Connect(function(ch)
+    if isTargetScreen(ch.Name) then
+      captureScreen(ch)
+      hookVisible(ch)
+    end
+  end))
+  print("[BK_Snippets] Live Screen Watcher AKTIF di " .. pathOf(targetRoot) .. " (ChildAdded + Visible toggle)")
+  return true
+end
+
 function BK.saveAll()
   BK.collectProfile()
   BK.collectRemotesAndPrompts()
@@ -338,31 +471,34 @@ function BK.saveAll()
   local ok2, err2, p2 = writeOut("BK_Profile.json", safeJson(BK.profile))
   local ok3, err3, p3 = writeOut("BK_GameData.json", safeJson(gd))
   local ok5, err5, p5 = writeOut("BK_SharedRemotes.json", safeJson({ sharedRemotes = gd.sharedRemotes, liveState = gd.liveState }))
+  local ok6, err6, p6, guiLines = BK.dumpJuraganGui()
 
   local sumLines = {
-    "=== SIMULATOR BOS KOS SNIPPETS SUMMARY (v1.2) ===",
+    "=== SIMULATOR BOS KOS SNIPPETS SUMMARY (v1.3) ===",
     string.format("PlaceId: %s | Version: %s | UTC: %s", tostring(game.PlaceId), tostring(game.PlaceVersion), os.date("!%Y-%m-%d %H:%M:%S")),
-    string.format("Remotes: %d | Prompts: %d | Data Modules: %d | LiveState: %s", #BK.remotes, #BK.prompts, modCount, gd.liveState and "OK" or "nil"),
+    string.format("Remotes: %d | Prompts: %d | Data Modules: %d | LiveState: %s | GuiLines: %d", #BK.remotes, #BK.prompts, modCount, gd.liveState and "OK" or "nil", guiLines or 0),
     "Saved Files:",
     "  1. " .. (ok1 and p1 or ("GAGAL: " .. tostring(err1))),
     "  2. " .. (ok2 and p2 or ("GAGAL: " .. tostring(err2))),
     "  3. " .. (ok3 and p3 or ("GAGAL: " .. tostring(err3))),
     "  4. " .. (ok5 and p5 or ("GAGAL: " .. tostring(err5))),
+    "  5. " .. (ok6 and p6 or ("GAGAL: " .. tostring(err6))),
     "",
     snipTxt,
   }
   local sumTxt = table.concat(sumLines, "\n")
   local ok4, err4, p4 = writeOut("SUMMARY_BK.txt", sumTxt)
-  BK.savedPaths = { snippet = p1, profile = p2, gamedata = p3, sharedRemotes = p5, summary = p4 }
+  BK.savedPaths = { snippet = p1, profile = p2, gamedata = p3, sharedRemotes = p5, guiDump = p6, summary = p4 }
 
   if cap.setclipboard then pcall(setclipboard, sumTxt) end
-  local msg = (ok1 and ok2 and ok3 and ok4 and ok5)
-    and string.format("[BK_Snippets v1.2] SAVED 5 file (%d remotes, %d prompts, %d modules) -> %s", #BK.remotes, #BK.prompts, modCount, p4 or OUT_DIR)
-    or ("[BK_Snippets v1.2] PARSIAL: " .. table.concat({ tostring(err1 or ""), tostring(err2 or ""), tostring(err3 or ""), tostring(err4 or ""), tostring(err5 or "") }, " "))
+  local msg = (ok1 and ok2 and ok3 and ok4 and ok5 and ok6)
+    and string.format("[BK_Snippets v1.3] SAVED 6 file (%d remotes, %d modules, %d gui lines) -> %s", #BK.remotes, modCount, guiLines or 0, p4 or OUT_DIR)
+    or ("[BK_Snippets v1.3] PARSIAL: " .. table.concat({ tostring(err1 or ""), tostring(err2 or ""), tostring(err3 or ""), tostring(err4 or ""), tostring(err5 or ""), tostring(err6 or "") }, " "))
   print(msg)
   return BK.savedPaths
 end
 
 if getgenv then getgenv().BK_Snippets = BK end
 BK.saveAll()
+BK.watchScreens()
 BK.printStats()
