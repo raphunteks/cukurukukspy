@@ -907,29 +907,26 @@ function F.getRoomStandPos(roomId)
 			end
 		end
 	end
-	-- Prioritas 2: Door Part di Workspace.Estate.<Plot>_<Lot>_<Loc>, geser ke lantai teras depan pintu (bukan atas kusen!)
+	-- Prioritas 2: Rumus koridor eksak terverifikasi dari KostLayout + Plot.People (anti-nyangkut pintu terbuka/LOD block, support 9 Lot & 3 Lantai!)
 	local snap = ST.lastSnapshot or F.readMyKostSnapshot()
-	if not (snap and snap.plotName) then return nil end
-	local lotId, locId = F.splitRoomId(rid)
-	local estate = workspace:FindFirstChild("Estate")
-	local model = estate and (
-		estate:FindFirstChild(("%s_%d_%d"):format(snap.plotName, lotId, locId))
-		or estate:FindFirstChild(("%s_1_%d"):format(snap.plotName, rid))
-	)
-	if not model then return nil end
-	local door = model:FindFirstChild("Door")
-	if door and door:IsA("BasePart") then
-		local dp = door.Position
-		local floorY = dp.Y - (door.Size.Y * 0.5) + 0.5
-		local shiftX = 0
-		if snap.origin then
-			local dx = snap.origin.Position.X - dp.X
-			if math.abs(dx) > 1 then shiftX = (dx > 0 and 3.5 or -3.5) end
-		end
-		return Vector3.new(dp.X + shiftX, floorY, dp.Z)
+	if snap and snap.origin then
+		local lotId, locId = F.splitRoomId(rid)
+		local pf = (ST.cfgLayout and tonumber(ST.cfgLayout.PerFloor)) or 8
+		local floorIdx = math.clamp(math.floor((locId - 1) / pf) + 1, 1, 3)
+		local fyTbl = (ST.cfgLayout and type(ST.cfgLayout.FloorY) == "table") and ST.cfgLayout.FloorY or FALLBACK_LAYOUT.FloorY
+		local y = tonumber(fyTbl[floorIdx] or fyTbl[tostring(floorIdx)]) or (1 + (floorIdx - 1) * 12)
+		local idx = ((locId - 1) % pf) + 1
+		local lx = (idx <= 4) and -20.5 or 20.5
+		local lz = (idx <= 4) and (44 + (idx - 1) * 14) or (38 + (idx - 5) * 14)
+		local cells = ST.cfgLayout and type(ST.cfgLayout.Cells) == "table" and ST.cfgLayout.Cells or nil
+		local cell = cells and (cells[lotId] or cells[tostring(lotId)]) or nil
+		local cx = tonumber(cell and (cell[1] or cell["1"])) or 0
+		local cz = tonumber(cell and (cell[2] or cell["2"])) or 0
+		local px = (ST.cfgLayout and tonumber(ST.cfgLayout.PitchX)) or 102
+		local pz = (ST.cfgLayout and tonumber(ST.cfgLayout.PitchZ)) or 140
+		return snap.origin:PointToWorldSpace(Vector3.new(lx + cx * px, y + 0.5, lz + cz * pz))
 	end
-	local okP, piv = pcall(function() return model:GetPivot().Position end)
-	return okP and piv or nil
+	return nil
 end
 
 function F.teleportMyRoom(roomId)
@@ -943,16 +940,25 @@ function F.teleportMyRoom(roomId)
 	return F.teleportTo(pos, ("Depan Pintu R%d (L%d)"):format(rid, lotId))
 end
 
+function F.isManualModalOpen()
+	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	local jk = pg and pg:FindFirstChild("JuraganKost")
+	local canvas = jk and (jk:FindFirstChild("Canvas") or jk)
+	if not canvas then return false end
+	return canvas:FindFirstChild("PayScreen") ~= nil or canvas:FindFirstChild("CheckScreen") ~= nil
+end
+
 function F.runNearPos(targetPos, label, fn)
 	local root = F.getRootPart()
 	local savedCF, moved = nil, false
-	if C.autoTpAction and root and targetPos then
+	-- Jangan pernah Auto-TP saat user sedang membuka PayScreen / CheckScreen manual!
+	if C.autoTpAction and root and targetPos and not F.isManualModalOpen() then
 		local dist = (root.Position - targetPos).Magnitude
-		if dist > 6.5 then
+		if dist > 10 then
 			savedCF = root.CFrame
-			pcall(function() root.CFrame = CFrame.new(targetPos + Vector3.new(0, 2.8, 0)) end)
+			pcall(function() root.CFrame = CFrame.new(targetPos + Vector3.new(0, 2.6, 0)) end)
 			moved = true
-			task.wait(0.25)
+			task.wait(0.22)
 		end
 	end
 	local ok, r1, r2 = pcall(fn)
@@ -1179,21 +1185,24 @@ end
 
 function F.getActiveTrashSlots(st)
 	local list, seen = {}, {}
+	local maxSlot = ((ST.cfgLayout and tonumber(ST.cfgLayout.TrashPerLot)) or 8) * ((ST.cfgLayout and tonumber(ST.cfgLayout.LotCount)) or 9)
 	if type(st) == "table" and type(st.Trash) == "table" then
 		for k, v in pairs(st.Trash) do
 			if v ~= false then
-				local slot = (type(v) == "number" and v)
+				local cand = (type(v) == "number" and v >= 1 and v <= maxSlot and v == math.floor(v) and v)
 					or (type(v) == "table" and tonumber(v.Slot or v.Id))
-					or (v == true and tonumber(k))
-					or tonumber(v) or tonumber(k)
-				if slot and not seen[slot] then seen[slot] = true; table.insert(list, slot) end
+					or tonumber(k)
+				if cand and cand >= 1 and cand <= maxSlot and not seen[cand] then
+					seen[cand] = true
+					table.insert(list, cand)
+				end
 			end
 		end
 	end
 	if #list == 0 and ST.lastSnapshot and #ST.lastSnapshot.trashSlots > 0 then
 		for _, s in ipairs(ST.lastSnapshot.trashSlots) do
 			local n = tonumber(s)
-			if n and not seen[n] then seen[n] = true; table.insert(list, n) end
+			if n and n >= 1 and n <= maxSlot and not seen[n] then seen[n] = true; table.insert(list, n) end
 		end
 	end
 	table.sort(list)
@@ -1386,16 +1395,16 @@ function F.stepRemoteAutomations(now)
 			local st = ST.srvState
 			if type(st) ~= "table" then return end
 
-			-- 1. Auto Tangkap Maling (Catch) + Auto-TP dekat maling jika ada di Plots.<Plot>.People
+			-- 1. Auto Tangkap Maling (Catch) — hanya return jika berhasil agar tidak menahan otomasi lain!
 			if C.autoCatch and F.isThiefActive(st) then
 				local res = F.invokeKost("Catch")
 				if type(res) == "table" and res.Reward then
 					F.pushLog(("Maling tertangkap! +%s"):format(F.formatRp(res.Reward)))
+					return
 				end
-				return
 			end
 
-			-- 2. Auto Sapu Sampah (Clean, {Slot=slot}) + Auto-TP fallback bila server minta jarak dekat
+			-- 2. Auto Sapu Sampah (Clean) — hanya return jika berhasil (anti-starvation terhadap Auto Repair!)
 			if C.autoClean then
 				local trashList = F.getActiveTrashSlots(st)
 				for _, slot in ipairs(trashList) do
@@ -1412,17 +1421,17 @@ function F.stepRemoteAutomations(now)
 						if okC then
 							ST.cleanCooldown[slot] = nil
 							F.pushLog(("Auto Clean Slot #%d (+Rp5RB)"):format(slot))
+							return
 						else
 							ST.cleanCooldown[slot] = os.clock() + 8
 							F.pushLog(("Auto Clean Slot #%d ditolak server (cooldown 8d)"):format(slot))
 						end
-						return
 					end
 				end
 			end
 
-			-- 3. Auto Perbaiki Kerusakan (Auto-TP pintu + RepairStart -> >=1.25s -> Repair + cooldown per kamar anti-macet Tukang)
-			if C.autoRepair and type(st.Rooms) == "table" then
+			-- 3. Auto Perbaiki Kerusakan (skip bila PayScreen/CheckScreen sedang terbuka manual)
+			if C.autoRepair and not F.isManualModalOpen() and type(st.Rooms) == "table" then
 				local brokenIds = {}
 				local tNow = os.clock()
 				for rId, rm in pairs(st.Rooms) do
@@ -1434,14 +1443,13 @@ function F.stepRemoteAutomations(now)
 					end
 				end
 				table.sort(brokenIds)
-				if #brokenIds > 0 then
-					F.repairSingleRoom(brokenIds[1])
-					return
+				for _, rid in ipairs(brokenIds) do
+					if F.repairSingleRoom(rid) then return end
 				end
 			end
 
-			-- 4. Auto Usir Penunggak yang Menolak Bayar (Evict) + Auto-TP pintu kamar
-			if C.autoEvict and type(st.Rooms) == "table" then
+			-- 4. Auto Usir Penunggak (Evict) — hanya return jika berhasil
+			if C.autoEvict and not F.isManualModalOpen() and type(st.Rooms) == "table" then
 				for rId, rm in pairs(st.Rooms) do
 					if type(rm) == "table" and type(rm.Tenant) == "table" and rm.Tenant.Refuse and rm.Tenant.Due then
 						local rid = tonumber(rm.Id or rId)
@@ -1449,8 +1457,10 @@ function F.stepRemoteAutomations(now)
 						local r = F.runNearPos(pos, "Evict R" .. tostring(rid), function()
 							return F.invokeKost("Evict", { Room = rid })
 						end)
-						if r then F.pushLog(("Auto Evict R%d (%s)"):format(rid, tostring(rm.Tenant.Name or ""))) end
-						return
+						if r then
+							F.pushLog(("Auto Evict R%d (%s)"):format(rid, tostring(rm.Tenant.Name or "")))
+							return
+						end
 					end
 				end
 			end
