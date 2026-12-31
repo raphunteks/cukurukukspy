@@ -1,9 +1,12 @@
 --==========================================================
---  boskos_hub.lua (v2.6 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v2.7 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + liveState + Client.Main Protocol Verified):
---    + AUTO GESEK KARTU & TAHAN PIN (DEFAULT ON • 100% GUI, 0 tebakan remote Pay): gesek kartu ke bawah mulus adaptif (auto-koreksi TERLALU CEPAT/LAMBAT) + tahan tombol "TAHAN: TUTUP MATA" sampai PIN selesai!
---    + AUTO MINIGAME REPAIR (DEFAULT ON): otomatis selesaikan SEMUA 8 minigame perbaikan (Perbaiki Pipa, Ganti Lampu, Kabel, Pompa Toilet, Kecoa, Dipan, Kunci, WiFi) (>=1.25s) + tutup "Nanti" bersih!
+--    + AUTO MINIGAME REPAIR v2.7 (DEFAULT ON • DUAL-ENGINE):
+--        1) Deteksi rekursif PlayerGui (JuraganKost + semua ScreenGui via 8 judul minigame) + Top HUD Banner live status!
+--        2) Engine A: InvokeServer("Repair") 4x retry anti-lag (>=1.25s) + tutup "Nanti" via signal & VIM click fallback!
+--        3) Engine B: Visual GUI Auto-Solver (Perbaiki Pipa, Buka Kunci, Cari Sinyal, Palu Dipan, Ganti Lampu, Usir Kecoa) via warna/geometri + VIM!
+--    + AUTO GESEK KARTU & TAHAN PIN (DEFAULT ON • 100% GUI, 0 tebakan remote Pay): gesek kartu ke bawah mulus adaptif + tahan "TAHAN: TUTUP MATA"!
 --    + AUTO PERBAIKI KERUSAKAN (DEFAULT ON) + AUTO-TP KORIDOR + AUTO-KLIK PROMPT "PERBAIKI"
 --    + AUTO TP + TAGIH SEWA (SESUAI TP): klik Kamar Tagih / R<id>•TAGIH atau toggle -> TP depan pintu + klik prompt "Tagih" otomatis!
 --    + LIVE SCANNER ANTI-PENIPU (HUD Pasif, 0 remote): deteksi FOTOKOPI, TYPO PENGHUMI, LAMBANG PALSU, KTP/UANG UV, Cerita Odd + info MinTime resmi!
@@ -32,7 +35,7 @@ local TARGET_PLACE_ID = 80903798759215
 local HAS_FIREPROMPT  = typeof(fireproximityprompt) == "function"
 
 local C = {
-	configVer          = 26,
+	configVer          = 27,
 	uiTheme            = "light",   -- "light" (Blue-Cyan Soft Light) | "dark" (Blue-Cyan Soft Dark)
 	uiFont             = "fredoka", -- "fredoka" | "gotham" | "nunito" | "ubuntu" | "source" | "code"
 	autoPayCard        = true,      -- DEFAULT ON: Pure-GUI Auto Gesek Kartu ke bawah + Auto Tahan "TAHAN: TUTUP MATA" (0 tebakan remote Pay!)
@@ -174,6 +177,18 @@ local ST = {
 	lastModalOpen      = false,
 	lastModalClosedAt  = 0,
 	repairScreenAt     = 0,
+	repairScrRef       = nil,
+	repairCacheNode    = nil,
+	repairCacheTitle   = nil,
+	lastRepairScanAt   = 0,
+	repairScrTries     = 0,
+	repairNextTryAt    = 0,
+	repairDoneOnSrv    = nil,
+	repairTitle        = "",
+	repairBannerMsg    = "",
+	repairGuiBusy      = false,
+	lastRepairGuiAt    = 0,
+	lastNantiTryAt     = 0,
 	handledRepairScr   = nil,
 	payCardBusy        = false,
 	payScreenSeenAt    = 0,
@@ -318,13 +333,13 @@ function F.loadConfig()
 	if type(data.promptRange) == "number" then C.promptRange = math.clamp(math.floor(data.promptRange), 8, 45) end
 	if type(data.buyLot) == "number" then C.buyLot = math.clamp(math.floor(data.buyLot), 1, 9) end
 	if data.repairDelay == 1.15 or data.repairDelay == 1.25 or data.repairDelay == 1.8 then C.repairDelay = data.repairDelay else C.repairDelay = 1.25 end
-	if tonumber(data.configVer) and tonumber(data.configVer) >= 26 then
+	if tonumber(data.configVer) and tonumber(data.configVer) >= 27 then
 		if type(data.autoPayCard) == "boolean" then C.autoPayCard = data.autoPayCard end
 		if type(data.autoMinigameRepair) == "boolean" then C.autoMinigameRepair = data.autoMinigameRepair end
 		if type(data.autoRepair) == "boolean" then C.autoRepair = data.autoRepair end
 	else
-		-- Migrasi sekali ke v2.6 agar Auto Gesek Kartu, Auto Minigame & Auto Repair langsung DEFAULT ON!
-		C.configVer = 26; C.autoPayCard = true; C.autoMinigameRepair = true; C.autoRepair = true
+		-- Migrasi sekali ke v2.7 agar Auto Gesek Kartu, Auto Minigame & Auto Repair langsung DEFAULT ON!
+		C.configVer = 27; C.autoPayCard = true; C.autoMinigameRepair = true; C.autoRepair = true
 		F.saveConfig()
 	end
 	if type(data.autoTpAction) == "boolean" then C.autoTpAction = data.autoTpAction else C.autoTpAction = true end
@@ -975,11 +990,12 @@ end
 function F.isManualModalOpen()
 	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	local jk = pg and pg:FindFirstChild("JuraganKost")
-	local canvas = jk and (jk:FindFirstChild("Canvas") or jk)
-	if not canvas then return false end
-	return isGuiNodeVisible(canvas:FindFirstChild("PayScreen"))
-		or isGuiNodeVisible(canvas:FindFirstChild("CheckScreen"))
-		or isGuiNodeVisible(canvas:FindFirstChild("Receipt"))
+	if not jk then return false end
+	for _, nm in ipairs({ "PayScreen", "CheckScreen", "Receipt" }) do
+		local node = jk:FindFirstChild(nm, true)
+		if node and F.isDeepVisible(node, jk) then return true end
+	end
+	return false
 end
 
 function F.runNearPos(targetPos, label, fn)
@@ -1007,54 +1023,142 @@ function F.runNearPos(targetPos, label, fn)
 	return r1, r2
 end
 
-function F.getOpenRepairScreen()
+function F.matchRepairTitleIn(root)
+	local titles = {
+		"PERBAIKI PIPA", "BUKA KUNCI", "CARI SINYAL", "PALU DIPAN",
+		"GANTI LAMPU", "HUBUNGKAN KABEL", "POMPA TOILET", "USIR KECOA",
+	}
+	local okD, desc = pcall(root.GetDescendants, root)
+	if not (okD and type(desc) == "table") then return nil, nil end
+	for i = 1, math.min(#desc, 220) do
+		local o = desc[i]
+		if o:IsA("TextLabel") and F.isDeepVisible(o, root) then
+			local okT, txt = pcall(function() return o.Text end)
+			if okT and type(txt) == "string" and #txt >= 8 and #txt <= 48 then
+				local up = string.upper(txt)
+				for _, kw in ipairs(titles) do
+					if string.find(up, kw, 1, true) then return kw, o end
+				end
+			end
+		end
+	end
+	return nil, nil
+end
+
+function F.getOpenRepairScreen(forceScan)
+	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not pg then return nil, nil end
+	-- O(1) Cache hit: hindari GetDescendants() 60fps di Delta iPad! (re-check judul bila frame-1 masih "REPAIR")
+	local cn = ST.repairCacheNode
+	if cn and cn.Parent and cn:IsDescendantOf(pg) and F.isDeepVisible(cn, pg) then
+		if not ST.repairCacheTitle or ST.repairCacheTitle == "REPAIR" then
+			local tLate = F.matchRepairTitleIn(cn)
+			if tLate then ST.repairCacheTitle = tLate; ST.repairTitle = tLate end
+		end
+		return cn, ST.repairCacheTitle or "REPAIR"
+	end
+	ST.repairCacheNode = nil
+	ST.repairCacheTitle = nil
+	local now = os.clock()
+	if not forceScan and (now - ST.lastRepairScanAt) < 0.20 then
+		return nil, nil
+	end
+	ST.lastRepairScanAt = now
+	local candNames = { "RepairScreen", "Repair", "Repairs", "RepairFrame", "Minigame" }
+	-- 1. Cek langsung + rekursif di PlayerGui.JuraganKost (termasuk sibling/nested di bawah Canvas)
+	local jk = pg:FindFirstChild("JuraganKost")
+	if jk and (not jk:IsA("LayerCollector") or jk.Enabled) then
+		for _, nm in ipairs(candNames) do
+			local rs = jk:FindFirstChild(nm, true)
+			if rs and rs:IsA("GuiObject") and F.isDeepVisible(rs, jk) then
+				local t = F.matchRepairTitleIn(rs)
+				if nm == "RepairScreen" or t then
+					ST.repairCacheNode, ST.repairCacheTitle = rs, t or "REPAIR"
+					return rs, ST.repairCacheTitle
+				end
+			end
+		end
+	end
+	-- 2. Fallback: scan semua ScreenGui aktif di LocalPlayer.PlayerGui (skip BosKos_Hub) via nama RepairScreen atau 8 judul minigame!
+	for _, sg in ipairs(pg:GetChildren()) do
+		if sg:IsA("ScreenGui") and sg.Name ~= "BosKos_Hub" and sg.Enabled then
+			local rs = sg:FindFirstChild("RepairScreen", true)
+			if rs and F.isDeepVisible(rs, sg) then
+				local t = F.matchRepairTitleIn(rs)
+				ST.repairCacheNode, ST.repairCacheTitle = rs, t or "REPAIR"
+				return rs, ST.repairCacheTitle
+			end
+			local title, lbl = F.matchRepairTitleIn(sg)
+			if title and lbl then
+				local cur = lbl
+				local best = lbl.Parent or sg
+				while cur and cur.Parent and cur.Parent ~= sg do
+					if cur.Parent.Name == "Canvas" then best = cur; break end
+					best = cur
+					cur = cur.Parent
+				end
+				ST.repairCacheNode, ST.repairCacheTitle = best, title
+				return best, title
+			end
+		end
+	end
+	return nil, nil
+end
+
+function F.findNantiButton(rs)
+	local function searchIn(root)
+		if not root then return nil end
+		local okD, desc = pcall(root.GetDescendants, root)
+		if not (okD and type(desc) == "table") then return nil end
+		for i = 1, math.min(#desc, 300) do
+			local o = desc[i]
+			if o:IsA("GuiButton") and F.isDeepVisible(o, root) then
+				local txt = ""
+				if o:IsA("TextButton") then
+					txt = string.lower(tostring(select(2, pcall(function() return o.Text end)) or ""))
+				end
+				if txt == "" then
+					local lbl = o:FindFirstChildWhichIsA("TextLabel", true)
+					if lbl then txt = string.lower(tostring(select(2, pcall(function() return lbl.Text end)) or "")) end
+				end
+				txt = txt:gsub("^%s+", ""):gsub("%s+$", "")
+				if txt == "nanti" or string.find(txt, "tutup", 1, true) or string.find(txt, "batal", 1, true) then
+					return o
+				end
+			end
+		end
+		return nil
+	end
+	local btn = searchIn(rs)
+	if btn then return btn end
+	local sg = rs and rs:FindFirstAncestorOfClass("ScreenGui")
+	if sg then btn = searchIn(sg); if btn then return btn end end
 	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	local jk = pg and pg:FindFirstChild("JuraganKost")
-	local canvas = jk and (jk:FindFirstChild("Canvas") or jk)
-	local rs = canvas and canvas:FindFirstChild("RepairScreen")
-	if isGuiNodeVisible(rs) then return rs end
-	return nil
+	return searchIn(jk)
 end
 
 function F.closeRepairScreenCleanly(rs)
 	if not isGuiNodeVisible(rs) then return true end
-	-- Klik tombol "Nanti" secara bersih: cek getconnections dulu baru firesignal agar tidak berhenti di sinyal kosong!
-	local okD, desc = pcall(rs.GetDescendants, rs)
-	if not (okD and type(desc) == "table") then return false end
-	local sigNames = { "Activated", "MouseButton1Click", "MouseButton1Down" }
-	for _, o in ipairs(desc) do
-		if o:IsA("GuiButton") then
-			local txt = ""
-			if o:IsA("TextButton") then
-				txt = string.lower(tostring(select(2, pcall(function() return o.Text end)) or ""))
-			else
-				local lbl = o:FindFirstChildOfClass("TextLabel")
-				if lbl then txt = string.lower(tostring(select(2, pcall(function() return lbl.Text end)) or "")) end
-			end
-			if txt == "nanti" or string.find(txt, "tutup", 1, true) or string.find(txt, "batal", 1, true) then
-				local fired = false
-				if typeof(getconnections) == "function" then
-					for _, sn in ipairs(sigNames) do
-						local okS, sig = pcall(function() return o[sn] end)
-						if okS and sig then
-							local okC, conns = pcall(getconnections, sig)
-							if okC and type(conns) == "table" and #conns > 0 then
-								for _, c in ipairs(conns) do pcall(function() c:Fire() end) end
-								fired = true
-							end
-						end
-					end
-				end
-				if not fired and typeof(firesignal) == "function" then
-					for _, sn in ipairs(sigNames) do
-						local okS, sig = pcall(function() return o[sn] end)
-						if okS and sig then pcall(firesignal, sig) end
-					end
-				end
-				task.wait(0.12)
-				return not F.getOpenRepairScreen()
-			end
-		end
+	ST.lastNantiTryAt = os.clock()
+	local btn = F.findNantiButton(rs)
+	if not btn then return false end
+	-- 1. Coba signal Roblox (termasuk TouchTap untuk executor mobile/iPad)
+	F.fireBtnSignals(btn, { "Activated", "MouseButton1Click", "MouseButton1Down", "MouseButton1Up", "TouchTap" })
+	task.wait(0.14)
+	if not F.getOpenRepairScreen(true) then return true end
+	-- 2. Fallback: VIM click presisi di pusat tombol "Nanti" (pakai + GetGuiInset()) saat panel BOS minimized!
+	if S.VIM and not (UI.mainWin and UI.mainWin.Visible) and F.isDeepVisible(btn) then
+		local nx, ny = F.guiCenterScreen(btn, 0.5, 0.5)
+		pcall(function()
+			S.VIM:SendMouseMoveEvent(nx, ny, game)
+			task.wait(0.03)
+			S.VIM:SendMouseButtonEvent(nx, ny, 0, true, game, 1)
+			task.wait(0.05)
+			S.VIM:SendMouseButtonEvent(nx, ny, 0, false, game, 1)
+		end)
+		task.wait(0.18)
+		return not F.getOpenRepairScreen(true)
 	end
 	return false
 end
@@ -1155,35 +1259,57 @@ function F.getMinRepairWait()
 end
 
 function F.finishOpenRepairScreen(manualClick)
-	local rs = F.getOpenRepairScreen()
+	local rs, rTitle = F.getOpenRepairScreen()
 	if not rs then
 		if manualClick then F.notify("Minigame Repair", "Tidak ada layar RepairScreen terbuka saat ini.", 2.5) end
 		return false
+	end
+	-- Jika server sudah menerima Repair tapi layar masih terbuka, cukup coba tutup "Nanti" (anti double-invoke!)
+	if not manualClick and ST.repairDoneOnSrv == rs then
+		local closed = F.closeRepairScreenCleanly(rs)
+		if closed then ST.repairBannerMsg = "Layar ditutup bersih!" end
+		return closed
 	end
 	if not manualClick and ST.handledRepairScr == rs then return false end
 	local waitNeed = F.getMinRepairWait()
 	local elapsed = (ST.repairScreenAt > 0) and (os.clock() - ST.repairScreenAt) or 0
 	if elapsed < waitNeed then
+		ST.repairBannerMsg = ("Tunggu MinTime %.2fs..."):format(waitNeed - elapsed)
 		task.wait(waitNeed - elapsed)
+		if not isGuiNodeVisible(rs) then return true end
 	end
+	ST.repairBannerMsg = ("Mengirim Repair #%d ke server..."):format(ST.repairScrTries + 1)
 	local r2 = F.invokeKost("Repair")
 	if type(r2) == "table" then
+		ST.repairDoneOnSrv = rs
 		ST.handledRepairScr = rs
 		local closed = F.closeRepairScreenCleanly(rs)
-		local msg = ("Minigame Repair SELESAI! +%s%s"):format(
+		ST.repairBannerMsg = closed
+			and ("SELESAI +%s (layar ditutup)"):format(F.formatRp(r2.Tip or 0))
+			or ("SELESAI +%s! Tap 'Nanti' / minimize BOS"):format(F.formatRp(r2.Tip or 0))
+		local msg = ("Minigame [%s] SELESAI! +%s%s"):format(
+			tostring(rTitle or "REPAIR"),
 			F.formatRp(r2.Tip or 0),
 			closed and " (layar ditutup)" or " — tap 'Nanti' untuk tutup layar"
 		)
 		F.pushLog(msg)
 		F.notify("Auto Repair Sukses", msg, 3)
-		ST.repairScreenAt = 0
 		return true
 	end
+	ST.repairScrTries += 1
 	if manualClick then
-		F.pushLog("Invoke Repair pada layar aktif ditolak server (mungkin sudah selesai / belum RepairStart).")
-		F.notify("Minigame Repair", "Server menolak Repair (coba klik Nanti lalu pakai Perbaiki Semua).", 3)
+		ST.repairBannerMsg = "Server menolak Repair (coba klik Nanti / biarkan Visual Solver)"
+		F.pushLog("Invoke Repair pada layar aktif ditolak server (coba klik Nanti atau biarkan Visual Solver).")
+		F.notify("Minigame Repair", "Server menolak Repair (biarkan Visual Solver / klik Nanti).", 3)
+	elseif ST.repairScrTries < 4 then
+		local backoff = (ST.repairScrTries == 1 and 0.85) or (ST.repairScrTries == 2 and 1.25) or 1.75
+		ST.repairNextTryAt = os.clock() + backoff
+		ST.repairBannerMsg = ("Retry server %d/4 + Visual Auto-Solver aktif..."):format(ST.repairScrTries)
+		F.pushLog(("Repair [%s] retry %d/4 dalam %.2fs (Visual GUI Solver tetap jalan)..."):format(tostring(rTitle or "?"), ST.repairScrTries, backoff))
 	else
 		ST.handledRepairScr = rs
+		ST.repairBannerMsg = "Visual GUI Auto-Solver aktif menyelesaikan di layar..."
+		F.pushLog(("Repair [%s]: server skip 4x -> serahkan penuh ke Visual GUI Solver!"):format(tostring(rTitle or "?")))
 	end
 	return false
 end
@@ -1385,15 +1511,26 @@ function F.scanActiveChallengeGui(now)
 
 	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	local jk = pg and pg:FindFirstChild("JuraganKost")
-	local canvas = jk and (jk:FindFirstChild("Canvas") or jk)
-	local target = canvas and (
-		(isGuiNodeVisible(canvas:FindFirstChild("PayScreen")) and canvas:FindFirstChild("PayScreen"))
-		or (isGuiNodeVisible(canvas:FindFirstChild("CheckScreen")) and canvas:FindFirstChild("CheckScreen"))
+	local psNode = jk and jk:FindFirstChild("PayScreen", true)
+	local csNode = jk and jk:FindFirstChild("CheckScreen", true)
+	local target = (psNode and F.isDeepVisible(psNode, jk) and psNode)
+		or (csNode and F.isDeepVisible(csNode, jk) and csNode)
 		or nil
-	)
 	if not target then
-		UI.scamBanner.Visible = false
 		ST.payScamDetected = false
+		local rs, rTitle = F.getOpenRepairScreen()
+		if rs and (C.autoMinigameRepair or C.autoRepair) then
+			UI.scamBanner.Visible = true
+			UI.scamBanner.BackgroundColor3 = (ST.repairDoneOnSrv == rs) and T.Green or T.Card
+			UI.scamLbl.TextColor3 = (ST.repairDoneOnSrv == rs) and T.Ink or T.Text
+			local guiHint = (UI.mainWin and UI.mainWin.Visible)
+				and " • Minimize panel BOS agar Visual Auto-Klik berjalan!"
+				or (ST.repairGuiBusy and " • Visual Solver aktif!" or "")
+			local statusTxt = (ST.repairBannerMsg ~= "" and ST.repairBannerMsg) or "Terdeteksi di PlayerGui!"
+			UI.scamLbl.Text = ("AUTO REPAIR [%s]: %s%s"):format(tostring(rTitle or "REPAIR"), statusTxt, guiHint)
+		else
+			UI.scamBanner.Visible = false
+		end
 		return
 	end
 
@@ -1485,9 +1622,8 @@ end
 function F.getOpenPayScreen()
 	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	local jk = pg and pg:FindFirstChild("JuraganKost")
-	local canvas = jk and (jk:FindFirstChild("Canvas") or jk)
-	local ps = canvas and canvas:FindFirstChild("PayScreen")
-	if isGuiNodeVisible(ps) then return ps end
+	local ps = jk and jk:FindFirstChild("PayScreen", true)
+	if ps and F.isDeepVisible(ps, jk) then return ps end
 	return nil
 end
 
@@ -1660,6 +1796,356 @@ function F.stepPayCardGui(now)
 	end)
 end
 
+------------------- PURE-GUI VISUAL REPAIR SOLVERS (PLAYERGUI GEOMETRI & WARNA — 0 TEBAKAN NAMA) -------------------
+function F.findRepairPlayboard(rs)
+	local cam = workspace.CurrentCamera
+	local vpX = (cam and cam.ViewportSize.X) or 1024
+	local vpY = (cam and cam.ViewportSize.Y) or 768
+	local best, bestArea = rs, 0
+	local okD, desc = pcall(rs.GetDescendants, rs)
+	if not (okD and type(desc) == "table") then return rs end
+	for i = 1, math.min(#desc, 260) do
+		local o = desc[i]
+		if o:IsA("Frame") and o ~= rs and F.isDeepVisible(o, rs) and o.BackgroundTransparency < 0.2 then
+			local as = o.AbsoluteSize
+			if as.X >= 220 and as.Y >= 140 and as.X <= vpX * 0.84 and as.Y <= vpY * 0.78 then
+				local area = as.X * as.Y
+				if area > bestArea then best, bestArea = o, area end
+			end
+		end
+	end
+	return best
+end
+
+function F.tapGuiObj(obj, rs)
+	if not (obj and F.isDeepVisible(obj, rs)) then return false end
+	if obj:IsA("GuiButton") then
+		F.fireBtnSignals(obj, { "Activated", "MouseButton1Click", "MouseButton1Down", "MouseButton1Up", "TouchTap" })
+	end
+	if S.VIM and not (UI.mainWin and UI.mainWin.Visible) and F.isDeepVisible(obj, rs) then
+		local x, y = F.guiCenterScreen(obj, 0.5, 0.5)
+		pcall(function()
+			S.VIM:SendMouseMoveEvent(x, y, game)
+			S.VIM:SendMouseButtonEvent(x, y, 0, true, game, 1)
+			task.wait(0.025)
+			S.VIM:SendMouseButtonEvent(x, y, 0, false, game, 1)
+		end)
+		return true
+	end
+	return obj:IsA("GuiButton")
+end
+
+function F.solveRepairPipaOrKecoa(rs, board, isPipa)
+	local okD, desc = pcall(board.GetDescendants, board)
+	if not (okD and type(desc) == "table") then return end
+	local bp, bs = board.AbsolutePosition, board.AbsoluteSize
+	local targets, pickedPts = {}, {}
+	local function addTarget(obj)
+		local ap, as = obj.AbsolutePosition, obj.AbsoluteSize
+		local cx, cy = ap.X + as.X * 0.5, ap.Y + as.Y * 0.5
+		if cx < bp.X + 4 or cx > bp.X + bs.X - 4 or cy < bp.Y + 4 or cy > bp.Y + bs.Y - 4 then return end
+		for _, pt in ipairs(pickedPts) do
+			if math.abs(pt.x - cx) < 28 and math.abs(pt.y - cy) < 28 then return end
+		end
+		table.insert(pickedPts, { x = cx, y = cy })
+		table.insert(targets, obj)
+	end
+	-- 1. Cari GuiButton aktif di dalam papan (skip tombol Nanti & tambalan oranye yang sudah selesai)
+	for i = 1, math.min(#desc, 300) do
+		local o = desc[i]
+		if o:IsA("GuiButton") and F.isDeepVisible(o, rs) then
+			local as = o.AbsoluteSize
+			if as.X >= 14 and as.Y >= 14 and as.X <= 150 and as.Y <= 150 then
+				local txt = string.lower(tostring(select(2, pcall(function() return o.Text end)) or ""))
+				if txt ~= "nanti" then
+					local c = o.BackgroundColor3
+					local isOrangePatch = isPipa and o.BackgroundTransparency < 0.5 and (c.R > c.B + 0.22 and c.R > 0.65)
+					if not isOrangePatch then addTarget(o) end
+				end
+			end
+		end
+	end
+	-- 2. Khusus Perbaiki Pipa: bila semburan air berupa Frame biru (InputBegan) bukan GuiButton, deteksi via warna biru!
+	if isPipa and #targets == 0 then
+		for i = 1, math.min(#desc, 300) do
+			local o = desc[i]
+			if o:IsA("GuiObject") and not o:IsA("TextLabel") and F.isDeepVisible(o, rs) and o.BackgroundTransparency < 0.35 then
+				local as = o.AbsoluteSize
+				local c = o.BackgroundColor3
+				if as.X >= 14 and as.Y >= 14 and as.X <= 95 and as.Y <= 95 and c.B > c.R + 0.14 and c.B > 0.45 and c.R < 0.62 then
+					addTarget(o)
+				end
+			end
+		end
+	end
+	if #targets > 0 then
+		ST.repairBannerMsg = ("Visual Auto-Klik %d titik aktif..."):format(#targets)
+		for i = 1, math.min(3, #targets) do
+			if not (ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs) then break end
+			if UI.mainWin and UI.mainWin.Visible then break end
+			F.tapGuiObj(targets[i], rs)
+			task.wait(0.08)
+		end
+	end
+end
+
+function F.solveRepairPaluDipan(rs, board)
+	local okD, desc = pcall(board.GetDescendants, board)
+	if not (okD and type(desc) == "table") then return end
+	local pukulBtn, greenZone = nil, nil
+	for i = 1, math.min(#desc, 260) do
+		local o = desc[i]
+		if o:IsA("GuiObject") and F.isDeepVisible(o, rs) then
+			if o:IsA("GuiButton") or o:IsA("TextLabel") then
+				local up = string.upper(tostring(select(2, pcall(function() return o.Text end)) or ""))
+				if string.find(up, "PUKUL", 1, true) then
+					pukulBtn = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
+				end
+			end
+			if not greenZone and o.BackgroundTransparency < 0.3 then
+				local c, as = o.BackgroundColor3, o.AbsoluteSize
+				if c.G > c.R + 0.12 and c.G > c.B + 0.12 and c.G > 0.40 and as.X >= 18 and as.X <= 220 and as.Y >= 12 and as.Y <= 60 then
+					local par = o.Parent
+					if par and par:IsA("GuiObject") and par.AbsoluteSize.X >= 140 then greenZone = o end
+				end
+			end
+		end
+	end
+	if not (pukulBtn and greenZone) then return end
+	local track = greenZone.Parent
+	local marker = nil
+	local gzY = greenZone.AbsolutePosition.Y + greenZone.AbsoluteSize.Y * 0.5
+	for _, sib in ipairs(track:GetDescendants()) do
+		if sib:IsA("GuiObject") and sib ~= greenZone and F.isDeepVisible(sib, rs) and sib.BackgroundTransparency < 0.3 then
+			local as, c = sib.AbsoluteSize, sib.BackgroundColor3
+			if as.X >= 3 and as.X <= 26 and as.Y >= 14 and c.R < 0.45 and c.G < 0.45 and c.B < 0.45 then
+				marker = sib; break
+			end
+		end
+	end
+	if not marker then
+		for i = 1, math.min(#desc, 260) do
+			local o = desc[i]
+			if o:IsA("GuiObject") and o ~= greenZone and F.isDeepVisible(o, rs) and o.BackgroundTransparency < 0.3 then
+				local as, ap, c = o.AbsoluteSize, o.AbsolutePosition, o.BackgroundColor3
+				local cy = ap.Y + as.Y * 0.5
+				if as.X >= 3 and as.X <= 26 and as.Y >= 16 and math.abs(cy - gzY) <= 28 and c.R < 0.45 and c.G < 0.45 and c.B < 0.45 then
+					marker = o; break
+				end
+			end
+		end
+	end
+	if not marker then return end
+	ST.repairBannerMsg = "Visual Palu Dipan: menunggu penanda masuk zona hijau..."
+	local t0, lastHit = os.clock(), 0
+	while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - t0) < 5.5 do
+		if not (F.isDeepVisible(marker, rs) and F.isDeepVisible(greenZone, rs)) then break end
+		local mCX = marker.AbsolutePosition.X + marker.AbsoluteSize.X * 0.5
+		local gL = greenZone.AbsolutePosition.X
+		local gR = gL + greenZone.AbsoluteSize.X
+		local now = os.clock()
+		if mCX >= (gL + 1) and mCX <= (gR - 1) and (now - lastHit) >= 0.28 then
+			lastHit = now
+			F.tapGuiObj(pukulBtn, rs)
+		end
+		S.RunService.Heartbeat:Wait()
+	end
+end
+
+function F.solveRepairBukaKunci(rs, board)
+	local okD, desc = pcall(board.GetDescendants, board)
+	if not (okD and type(desc) == "table") then return end
+	local yellowLine = nil
+	for i = 1, math.min(#desc, 260) do
+		local o = desc[i]
+		if o:IsA("GuiObject") and F.isDeepVisible(o, rs) and o.BackgroundTransparency < 0.3 then
+			local c, as = o.BackgroundColor3, o.AbsoluteSize
+			if c.R > 0.72 and c.G > 0.52 and c.B < 0.45 and as.X >= 100 and as.Y >= 2 and as.Y <= 26 then
+				if not yellowLine or as.X > yellowLine.AbsoluteSize.X then yellowLine = o end
+			end
+		end
+	end
+	if not yellowLine then return end
+	local lineY = yellowLine.AbsolutePosition.Y + yellowLine.AbsoluteSize.Y * 0.5
+	local lX0 = yellowLine.AbsolutePosition.X - 10
+	local lX1 = yellowLine.AbsolutePosition.X + yellowLine.AbsoluteSize.X + 10
+	ST.repairBannerMsg = "Visual Buka Kunci: memantau 4 pin di garis kuning..."
+	local t0, lastTap = os.clock(), 0
+	while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - t0) < 5.5 do
+		local now = os.clock()
+		if (now - lastTap) >= 0.24 then
+			for i = 1, math.min(#desc, 260) do
+				local o = desc[i]
+				if o and o.Parent and o:IsA("GuiObject") and o ~= yellowLine and F.isDeepVisible(o, rs) and o.BackgroundTransparency < 0.25 then
+					local as, ap, c = o.AbsoluteSize, o.AbsolutePosition, o.BackgroundColor3
+					local cx = ap.X + as.X * 0.5
+					local cy = ap.Y + as.Y * 0.5
+					local isGreen = (c.G > c.R + 0.10 and c.G > c.B + 0.08)
+					local isWhite = (c.R > 0.90 and c.G > 0.90 and c.B > 0.90)
+					local isYellow = (c.R > 0.72 and c.G > 0.52 and c.B < 0.45)
+					if as.X >= 18 and as.X <= 86 and as.Y >= 18 and as.Y <= 86 and cx >= lX0 and cx <= lX1 and not isGreen and not isWhite and not isYellow then
+						local par = o.Parent
+						local inSlot = par and par:IsA("GuiObject") and par.AbsoluteSize.Y >= 90 and par.AbsoluteSize.X <= 115
+						if (inSlot or o:IsA("GuiButton")) and math.abs(cy - lineY) <= 10 then
+							lastTap = now
+							local clickTarget = o:IsA("GuiButton") and o or (par and par:IsA("GuiButton") and par) or o
+							F.tapGuiObj(clickTarget, rs)
+							break
+						end
+					end
+				end
+			end
+		end
+		S.RunService.Heartbeat:Wait()
+	end
+end
+
+function F.solveRepairCariSinyal(rs, board)
+	if not S.VIM then return end
+	local okD, desc = pcall(board.GetDescendants, board)
+	if not (okD and type(desc) == "table") then return end
+	local bp, bs = board.AbsolutePosition, board.AbsoluteSize
+	local track, knob = nil, nil
+	local sigBars = {}
+	for i = 1, math.min(#desc, 260) do
+		local o = desc[i]
+		if o:IsA("GuiObject") and F.isDeepVisible(o, rs) and o.BackgroundTransparency < 0.3 then
+			local ap, as, c = o.AbsolutePosition, o.AbsoluteSize, o.BackgroundColor3
+			local cy = ap.Y + as.Y * 0.5
+			local cx = ap.X + as.X * 0.5
+			-- Slider track di setengah bawah papan
+			if as.X >= 150 and as.Y >= 6 and as.Y <= 30 and cy > bp.Y + bs.Y * 0.55 then
+				if not track or as.X > track.AbsoluteSize.X then track = o end
+			end
+			-- Knob merah-oranye di bawah papan
+			if as.X >= 18 and as.X <= 68 and as.Y >= 18 and as.Y <= 68 and cy > bp.Y + bs.Y * 0.52 and c.R > 0.65 and c.G < 0.55 and c.B < 0.45 then
+				knob = o
+			end
+			-- 5 batang sinyal vertikal di kanan atas papan
+			if cx > bp.X + bs.X * 0.52 and cy < bp.Y + bs.Y * 0.58 and as.X >= 5 and as.X <= 30 and as.Y >= 10 and as.Y <= 130 then
+				table.insert(sigBars, o)
+			end
+		end
+	end
+	if not (track and knob) then return end
+	local function countGreenBars()
+		local g = 0
+		for _, b in ipairs(sigBars) do
+			if b and b.Parent and F.isDeepVisible(b, rs) then
+				local c = b.BackgroundColor3
+				if c.G > c.R + 0.10 and c.G > c.B + 0.08 then g += 1 end
+			end
+		end
+		return g
+	end
+	local needBars = math.max(5, #sigBars)
+	if #sigBars > 5 then needBars = 5 end
+	local _, iy = F.guiInsetFor()
+	local ix, _ = F.guiInsetFor()
+	local kx, ky = F.guiCenterScreen(knob, 0.5, 0.5)
+	local tx0 = math.floor(track.AbsolutePosition.X + ix + 10)
+	local tx1 = math.floor(track.AbsolutePosition.X + track.AbsoluteSize.X + ix - 10)
+	local ty  = math.floor(track.AbsolutePosition.Y + track.AbsoluteSize.Y * 0.5 + iy)
+	ST.repairBannerMsg = "Visual Cari Sinyal: mencari titik 5 bar hijau penuh..."
+	local pressed, curX, bestX, bestG = false, kx, kx, countGreenBars()
+	pcall(function()
+		S.VIM:SendMouseMoveEvent(kx, ky, game)
+		task.wait(0.03)
+		S.VIM:SendMouseButtonEvent(kx, ky, 0, true, game, 1)
+		pressed = true
+		task.wait(0.03)
+		-- Sweep kiri -> kanan pelan (otomatis melambat 3x saat >=4 bar hijau agar tidak kebablasan!), berhenti seketika saat 5 bar penuh!
+		local p, lastT = 0, os.clock()
+		local span = math.max(1, tx1 - tx0)
+		while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not (UI.mainWin and UI.mainWin.Visible) do
+			local g = countGreenBars()
+			if g > bestG then bestG, bestX = g, curX end
+			if g >= needBars then break end
+			local nowT = os.clock()
+			local dt = math.min(0.06, nowT - lastT)
+			lastT = nowT
+			local spd = (g >= (needBars - 1)) and (1 / 5.4) or (1 / 1.9)
+			p = math.clamp(p + dt * spd, 0, 1)
+			curX = math.floor(tx0 + span * p + 0.5)
+			S.VIM:SendMouseMoveEvent(curX, ty, game)
+			if p >= 1 then break end
+			S.RunService.Heartbeat:Wait()
+		end
+		-- Bila belum terkunci di puncak, kembali ke bestX & tahan sampai 100%!
+		if countGreenBars() < needBars and bestG > 0 then
+			curX = bestX
+			S.VIM:SendMouseMoveEvent(curX, ty, game)
+		end
+		ST.repairBannerMsg = ("Visual Cari Sinyal: tahan di sinyal %d/%d bar..."):format(countGreenBars(), needBars)
+		local hold0 = os.clock()
+		while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - hold0) < 3.6 do
+			task.wait(0.08)
+		end
+	end)
+	if pressed then
+		pcall(function() S.VIM:SendMouseButtonEvent(curX, ty, 0, false, game, 1) end)
+	end
+end
+
+function F.solveRepairGantiLampu(rs, board)
+	if not S.VIM then return end
+	local cx, cy = F.guiCenterScreen(board, 0.5, 0.54)
+	local rad = math.clamp(math.floor(math.min(board.AbsoluteSize.X, board.AbsoluteSize.Y) * 0.22), 36, 95)
+	ST.repairBannerMsg = "Visual Ganti Lampu: memutar bohlam searah jarum jam..."
+	local pressed, lx, ly = false, cx + rad, cy
+	pcall(function()
+		S.VIM:SendMouseMoveEvent(lx, ly, game)
+		task.wait(0.03)
+		S.VIM:SendMouseButtonEvent(lx, ly, 0, true, game, 1)
+		pressed = true
+		local t0, dur = os.clock(), 2.4
+		while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not (UI.mainWin and UI.mainWin.Visible) do
+			local p = math.clamp((os.clock() - t0) / dur, 0, 1)
+			local ang = p * math.pi * 6
+			lx = math.floor(cx + math.cos(ang) * rad + 0.5)
+			ly = math.floor(cy + math.sin(ang) * rad + 0.5)
+			S.VIM:SendMouseMoveEvent(lx, ly, game)
+			if p >= 1 then break end
+			S.RunService.Heartbeat:Wait()
+		end
+	end)
+	if pressed then
+		pcall(function() S.VIM:SendMouseButtonEvent(lx, ly, 0, false, game, 1) end)
+	end
+end
+
+function F.stepRepairGuiSolver(now)
+	if not (C.autoMinigameRepair or C.autoRepair) or ST.repairGuiBusy or ST.rpcBusy then return end
+	if UI.mainWin and UI.mainWin.Visible then return end
+	local rs, rTitle = F.getOpenRepairScreen()
+	if not rs or ST.repairDoneOnSrv == rs then return end
+	if (now - ST.repairScreenAt) < 0.28 or (now - ST.lastRepairGuiAt) < 0.45 then return end
+
+	ST.repairGuiBusy = true
+	ST.lastRepairGuiAt = now
+	task.spawn(function()
+		pcall(function()
+			local board = F.findRepairPlayboard(rs)
+			if not board then return end
+			local t = tostring(rTitle or "")
+			if t == "PERBAIKI PIPA" then
+				F.solveRepairPipaOrKecoa(rs, board, true)
+			elseif t == "USIR KECOA" then
+				F.solveRepairPipaOrKecoa(rs, board, false)
+			elseif t == "PALU DIPAN" then
+				F.solveRepairPaluDipan(rs, board)
+			elseif t == "BUKA KUNCI" then
+				F.solveRepairBukaKunci(rs, board)
+			elseif t == "CARI SINYAL" then
+				F.solveRepairCariSinyal(rs, board)
+			elseif t == "GANTI LAMPU" then
+				F.solveRepairGantiLampu(rs, board)
+			end
+		end)
+		ST.repairGuiBusy = false
+	end)
+end
+
 function F.repairAllBroken()
 	if ST.rpcBusy then F.notify("Repair", "Otomasi sedang berjalan, tunggu sebentar...", 2); return end
 	ST.rpcBusy = true
@@ -1744,10 +2230,16 @@ function F.stepRemoteAutomations(now)
 
 	task.spawn(function()
 		pcall(function()
-			-- 0. AUTO MINIGAME REPAIR (DEFAULT ON): begitu layar RepairScreen terbuka (Pipa/Lampu/Kabel/Toilet/Kecoa/Dipan/Kunci/WiFi), langsung selesaikan & tutup bersih!
-			if (C.autoMinigameRepair or C.autoRepair) and F.getOpenRepairScreen() then
-				if ST.repairScreenAt == 0 then ST.repairScreenAt = os.clock() end
-				if (os.clock() - ST.repairScreenAt) >= F.getMinRepairWait() then
+			-- 0. AUTO MINIGAME REPAIR v2.7 (DEFAULT ON): begitu RepairScreen terdeteksi di PlayerGui, selesaikan via 4x retry + tutup "Nanti" (signal + VIM)!
+			local rsOpen = F.getOpenRepairScreen()
+			if (C.autoMinigameRepair or C.autoRepair) and rsOpen then
+				local tNow = os.clock()
+				if ST.repairScreenAt == 0 then ST.repairScreenAt = tNow end
+				if ST.repairDoneOnSrv == rsOpen then
+					if (tNow - ST.lastNantiTryAt) >= 1.4 then
+						F.finishOpenRepairScreen(false)
+					end
+				elseif ST.handledRepairScr ~= rsOpen and (tNow - ST.repairScreenAt) >= F.getMinRepairWait() and tNow >= ST.repairNextTryAt then
 					F.finishOpenRepairScreen(false)
 				end
 				return
@@ -1886,8 +2378,8 @@ function F.stepAutomation(now)
 			end
 		end
 	end
-	-- Auto-klik prompt "Perbaiki" bila karakter berdiri tepat di depan pintu kamar rusak (Gbr 3)
-	if (C.autoRepair or C.autoMinigameRepair) and HAS_FIREPROMPT and not F.getOpenRepairScreen() and not F.isManualModalOpen() and (now - ST.lastPerbaikiFire) >= 3.2 then
+	-- Auto-klik prompt "Perbaiki" bila karakter berdiri tepat di depan pintu kamar rusak (anti-race saat rpcBusy!)
+	if (C.autoRepair or C.autoMinigameRepair) and HAS_FIREPROMPT and not ST.rpcBusy and not F.getOpenRepairScreen() and not F.isManualModalOpen() and (now - ST.lastPerbaikiFire) >= 3.2 then
 		local repPrompt = F.findPromptForRoom(nil, { "perbaiki" }, 10)
 		if repPrompt then
 			ST.lastPerbaikiFire = now
@@ -1904,19 +2396,36 @@ function F.stepAutomation(now)
 			F.teleportTo(tPos, "Sampah Plot")
 		end
 	end
-	-- Pantau layar RepairScreen & transisi modal (grace 1.8d setelah tutup modal + reset handledRepairScr)
-	local rsNow = F.getOpenRepairScreen()
+	-- Pantau layar RepairScreen (rekursif PlayerGui + O(1) cache) & transisi modal (grace 1.8d setelah tutup modal)
+	local rsNow, rTitle = F.getOpenRepairScreen()
 	if rsNow then
-		if ST.repairScreenAt == 0 then ST.repairScreenAt = now end
+		if ST.repairScrRef ~= rsNow then
+			ST.repairScrRef = rsNow
+			ST.repairScreenAt = now
+			ST.repairScrTries = 0
+			ST.repairNextTryAt = 0
+			ST.repairDoneOnSrv = nil
+			ST.handledRepairScr = nil
+			ST.repairTitle = rTitle or "REPAIR"
+			ST.repairBannerMsg = "Terdeteksi di PlayerGui! Menjalankan Visual Solver + tunggu MinTime..."
+			F.pushLog(("RepairScreen terdeteksi [%s]: %s"):format(ST.repairTitle, rsNow:GetFullName()))
+		end
 	else
+		ST.repairScrRef = nil
 		ST.repairScreenAt = 0
+		ST.repairScrTries = 0
+		ST.repairNextTryAt = 0
+		ST.repairDoneOnSrv = nil
 		ST.handledRepairScr = nil
+		ST.repairTitle = ""
+		ST.repairBannerMsg = ""
 	end
 	local modalNow = F.isManualModalOpen() or (rsNow ~= nil)
 	if ST.lastModalOpen and not modalNow then ST.lastModalClosedAt = now end
 	ST.lastModalOpen = modalNow
 	F.stepRemoteAutomations(now)
 	pcall(F.stepPayCardGui, now)
+	pcall(F.stepRepairGuiSolver, now)
 	pcall(F.scanActiveChallengeGui, now)
 end
 
@@ -2238,7 +2747,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v2.6 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v2.7 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -2561,7 +3070,7 @@ function F.buildAutoTab(pAuto)
 
 	-- Toggle Utama (DEFAULT ON sesuai permintaan) + Otomasi Remote Verified
 	F.addSwitchRow(pAuto, 3, "AUTO GESEK KARTU & TAHAN PIN (DEFAULT ON • GUI)", "Gesek kartu mulus adaptif ke bawah + tahan 'TAHAN: TUTUP MATA' otomatis (minimize BOS dulu!)", "autoPayCard", T.Green)
-	F.addSwitchRow(pAuto, 4, "AUTO MINIGAME REPAIR — 8 MINIGAME (DEFAULT ON)", "Otomatis selesaikan Pipa/Lampu/Kabel/Toilet/Kecoa/Dipan/Kunci/WiFi (>=1.25s) + tutup Nanti", "autoMinigameRepair", T.Cyan)
+	F.addSwitchRow(pAuto, 4, "AUTO MINIGAME REPAIR — 8 MINIGAME (DEFAULT ON)", "Dual-Engine: Deteksi rekursif PlayerGui + Visual Auto-Klik (Pipa/Kunci/Sinyal/Dipan/Lampu/Kecoa) + 4x Retry Server & VIM Nanti", "autoMinigameRepair", T.Cyan)
 	F.addSwitchRow(pAuto, 5, "AUTO PERBAIKI KERUSAKAN (DEFAULT ON)", "Auto-TP pintu + bypass 8 minigame + auto-klik prompt 'Perbaiki' depan pintu", "autoRepair", T.Cyan)
 	F.addSwitchRow(pAuto, 6, "AUTO-TP KE PINTU SAAT AKSI (DEFAULT ON)", "Otomatis TP tepat ke koridor depan pintu/sampah agar lolos cek jarak server lalu kembali", "autoTpAction", T.Lime)
 	F.addSwitchRow(pAuto, 7, "SCANNER ANTI-PENIPU (DEFAULT ON • HUD PASIF)", "Deteksi FOTOKOPI/TYPO/LAMBANG/KTP UV/Uang UV/Cerita Odd saat PayScreen/CheckScreen buka", "scamDetector", T.Green)
@@ -2761,7 +3270,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v2.6", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v2.7", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -2964,8 +3473,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v2.6 aktif — Auto Gesek Kartu & Tahan PIN (GUI, DEFAULT ON) + Auto Minigame Repair + Auto TP Tagih siap!")
-F.notify("AXAHUB — Simulator Bos Kos v2.6", "Aktif! Auto Gesek Kartu & Tahan PIN (DEFAULT ON) + Auto Minigame Repair siap.", 4)
+F.pushLog("BosKos Hub v2.7 aktif — Dual-Engine Auto Minigame Repair (Rekursif PlayerGui + Visual Solver Pipa/Kunci/Sinyal/Dipan/Lampu + 4x Retry & VIM Nanti) + Auto Gesek Kartu siap!")
+F.notify("AXAHUB — Simulator Bos Kos v2.7", "Aktif! Auto Repair Dual-Engine (Visual Solver + 4x Retry + Live Banner) & Auto Gesek Kartu siap.", 4)
 
 do
 	local lastRefresh = 0
