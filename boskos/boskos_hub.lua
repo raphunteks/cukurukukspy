@@ -1,13 +1,18 @@
 --==========================================================
---  boskos_hub.lua (v2.0 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v2.1 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
---  100% Berbasis Data Dump Nyata (bk_dump):
---    + Live Kost Dashboard: decode Plots.<Plot>.Lots.Lot*.Info & R1..R24 ("Kasur,Lemari,Meja,Pendingin,Mandi,Interior,Eksterior|UserId|...")
---    + Kalkulator Pendapatan Sewa & Top 6 ROI Upgrade Terbaik (Shared.Config.Rooms + Shared.Config.Staff)
---    + Live Listener KostChanged.OnClientEvent (rekam payload server nyata)
---    + Teleport Akurat Plot Sendiri (Hub/Gerbang, Lift, Gazebo, Dapur, Rak, Dump, Lantai 1-3/Roof, Kamar #1-16, Sampah Plot, Plaza)
---    + Exporter 1-Klik Shared Modules (Remotes, Balance, Checks, Applicants, Passes) + JuraganKost GUI + KostChanged JSON
---    + Standar AXAHUB V3 (AGENTS.md): PlayerGui, .Activated (bindClick), Blue-Cyan Light/Dark, 6 Font, <200 locals, Tanpa Anti-AFK
+--  100% Berbasis Dump Nyata + Client.Main Protocol Verified:
+--    + Live State Resmi via KostRequest:InvokeServer("State") + KostChanged.OnClientEvent (Cash, Level, Rep, Rooms, Lots, Trash, Groups, Thief)
+--    + Teleport Kamar Dinamis (HANYA kamar yg sudah dimiliki, status ISI/KOSONG/RUSAK/TAGIH, 1-klik TP Pintu)
+--    + 6 Auto Remote 100% Terverifikasi dari Client.Main (semua OFF default):
+--        1. Auto Buy Kamar Kos ("Open", {Lot=lotId}) + 1-Klik Beli Kamar Berikutnya
+--        2. Auto Sapu Sampah ("Clean", {Slot=slotId}) -> +Rp5RB instan
+--        3. Auto Perbaiki Kerusakan ("RepairStart" -> "Repair") -> +Tip instan
+--        4. Auto Nimbrung Hangout ("Join", {Group=groupId}) -> naikkan betah penghuni
+--        5. Auto Usir Penunggak ("Evict", {Room=roomId})
+--        6. Auto Tangkap Maling ("Catch") saat state.Thief aktif
+--    + Kalkulator Top 6 ROI Upgrade Tercepat + Exporter BK_Protocol.json
+--    + Standar AXAHUB V3 (AGENTS.md): PlayerGui, .Activated, Blue-Cyan Light/Dark, 6 Font, <200 locals, Tanpa Anti-AFK
 --==========================================================
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -33,6 +38,13 @@ local C = {
 	uiFont       = "fredoka", -- "fredoka" | "gotham" | "nunito" | "ubuntu" | "source" | "code"
 	autoPrompt   = false,
 	autoTpTrash  = false,
+	autoBuyRoom  = false,
+	autoClean    = false,
+	autoRepair   = false,
+	autoHangout  = false,
+	autoEvict    = false,
+	autoCatch    = false,
+	buyLot       = 1,
 	promptRange  = 22,
 	promptDelay  = 0.25,
 }
@@ -118,28 +130,40 @@ local FALLBACK_LAYOUT = {
 	Kitchen = Vector3.new(-5, 3, 103), RoofY = 44, FloorY = { 1, 13, 25 },
 }
 
+local FALLBACK_OPEN_COST = {
+	[1] = 0, [2] = 300000, [3] = 500000, [4] = 900000, [5] = 1300000, [6] = 1800000,
+	[7] = 2400000, [8] = 3200000, [9] = 7000000, [10] = 8500000, [11] = 10000000,
+	[12] = 12000000, [13] = 14000000, [14] = 17000000, [15] = 20000000, [16] = 25000000,
+}
+
 local T = {}
 for k, v in pairs(THEMES.light) do T[k] = v end
 
 local ST = {
-	alive            = true,
-	activeTab        = "home",
-	conns            = {},
-	logs             = {},
-	promptSet        = {},
-	promptCount      = 0,
-	promptFired      = 0,
-	lastPromptAction = 0,
-	lastTrashTp      = 0,
-	-- Live game references & caches (100% dari dump nyata)
-	KostRequest      = nil,
-	KostChanged      = nil,
-	cfgRooms         = nil,
-	cfgStaff         = nil,
-	cfgLayout        = nil,
-	changedEvents    = {},
+	alive              = true,
+	activeTab          = "home",
+	conns              = {},
+	logs               = {},
+	promptSet          = {},
+	promptCount        = 0,
+	promptFired        = 0,
+	lastPromptAction   = 0,
+	lastTrashTp        = 0,
+	-- Verified RPC & live server state (Client.Main protocol)
+	KostRequest        = nil,
+	KostChanged        = nil,
+	cfgRooms           = nil,
+	cfgStaff           = nil,
+	cfgLayout          = nil,
+	srvState           = nil,
+	rpcBusy            = false,
+	lastRpcStep        = 0,
+	lastBuyRoomTs      = 0,
+	lastHangoutById    = {},
+	lastRoomBtnSig     = "",
+	changedEvents      = {},
 	lastChangedSummary = "Menunggu event KostChanged dari server...",
-	lastSnapshot     = nil,
+	lastSnapshot       = nil,
 }
 
 local UI = {
@@ -151,6 +175,7 @@ local UI = {
 	themeBtns  = {},
 	fontBtns   = {},
 	rangeBtns  = {},
+	lotBtns    = {},
 }
 
 local F = {}
@@ -265,8 +290,11 @@ function F.loadConfig()
 	if data.uiTheme == "light" or data.uiTheme == "dark" then C.uiTheme = data.uiTheme end
 	if type(data.uiFont) == "string" and FONT_PRESETS[data.uiFont] then C.uiFont = data.uiFont end
 	if type(data.promptRange) == "number" then C.promptRange = math.clamp(math.floor(data.promptRange), 8, 45) end
-	C.autoPrompt = false
-	C.autoTpTrash = false
+	if type(data.buyLot) == "number" then C.buyLot = math.clamp(math.floor(data.buyLot), 1, 9) end
+	-- Semua toggle otomasi mulai OFF saat reload demi keamanan
+	C.autoPrompt = false; C.autoTpTrash = false; C.autoBuyRoom = false
+	C.autoClean = false; C.autoRepair = false; C.autoHangout = false
+	C.autoEvict = false; C.autoCatch = false
 end
 
 function F.getGuiParent()
@@ -288,6 +316,70 @@ function F.safeRequire(inst)
 	return (ok and type(res) == "table") and res or nil
 end
 
+-- Merge incremental delta state persis seperti Client.Main (apply)
+function F.applyServerState(delta)
+	if type(delta) ~= "table" then return end
+	local prev = (not delta.Full) and ST.srvState or nil
+	local nextState = {}
+	if prev then
+		for k, v in pairs(prev) do nextState[k] = v end
+	end
+	for k, v in pairs(delta) do
+		if k ~= "Rooms" and k ~= "Lots" then
+			nextState[k] = v
+		end
+	end
+	local roomsMap = {}
+	if prev and type(prev.Rooms) == "table" then
+		for id, rm in pairs(prev.Rooms) do roomsMap[id] = rm end
+	end
+	if type(delta.Rooms) == "table" then
+		for _, rm in pairs(delta.Rooms) do
+			if type(rm) == "table" and tonumber(rm.Id) then
+				roomsMap[tonumber(rm.Id)] = rm
+			end
+		end
+	end
+	nextState.Rooms = roomsMap
+
+	local lotsMap = {}
+	if prev and type(prev.Lots) == "table" then
+		for id, lt in pairs(prev.Lots) do lotsMap[id] = lt end
+	end
+	if type(delta.Lots) == "table" then
+		for _, lt in pairs(delta.Lots) do
+			if type(lt) == "table" and tonumber(lt.Id) then
+				lotsMap[tonumber(lt.Id)] = lt
+			end
+		end
+	end
+	nextState.Lots = lotsMap
+	ST.srvState = nextState
+end
+
+-- Panggil KostRequest:InvokeServer dengan mutex & sinkronisasi state otomatis
+function F.invokeKost(action, payload)
+	if not (ST.KostRequest and ST.KostRequest:IsA("RemoteFunction")) then
+		return nil, "KostRequest tidak ditemukan"
+	end
+	local ok, res, delta = pcall(function()
+		if payload ~= nil then
+			return ST.KostRequest:InvokeServer(action, payload)
+		end
+		return ST.KostRequest:InvokeServer(action)
+	end)
+	if not ok then
+		F.pushLog(("RPC %s gagal: %s"):format(tostring(action), tostring(res)))
+		return nil, tostring(res)
+	end
+	if type(delta) == "table" then
+		F.applyServerState(delta)
+	elseif action == "State" and type(res) == "table" and (res.Rooms or res.Cash) then
+		F.applyServerState(res)
+	end
+	return res, nil
+end
+
 function F.initGameBindings()
 	ST.KostRequest = S.RS:FindFirstChild("KostRequest")
 	ST.KostChanged = S.RS:FindFirstChild("KostChanged")
@@ -301,11 +393,14 @@ function F.initGameBindings()
 		end
 	end
 
-	-- Live Listener KostChanged.OnClientEvent (merekam struktur payload server nyata)
+	-- Live Listener KostChanged.OnClientEvent (merge state + rekam payload server nyata)
 	if ST.KostChanged and ST.KostChanged:IsA("RemoteEvent") then
 		F.track(ST.KostChanged.OnClientEvent:Connect(function(...)
 			if not ST.alive then return end
 			local args = { ... }
+			if type(args[1]) == "table" then
+				pcall(F.applyServerState, args[1])
+			end
 			local entry = {
 				ts = os.date("%H:%M:%S"),
 				argc = #args,
@@ -338,6 +433,22 @@ function F.initGameBindings()
 			end
 		end))
 	end
+
+	-- Ambil snapshot penuh awal via KostRequest:InvokeServer("State") (sesuai Client.Main)
+	task.spawn(function()
+		for _ = 1, 5 do
+			if not ST.alive or ST.srvState then break end
+			F.invokeKost("State")
+			if ST.srvState then
+				F.pushLog(("Sync State OK: Cash %s | Lv %s | %d kamar"):format(
+					F.formatRp(ST.srvState.Cash or 0), tostring(ST.srvState.Level or "-"),
+					(function() local n = 0; for _ in pairs(ST.srvState.Rooms or {}) do n += 1 end; return n end)()
+				))
+				break
+			end
+			task.wait(0.8)
+		end
+	end)
 end
 
 function F.getRoomsCatalog()
@@ -578,16 +689,105 @@ function F.teleportPlotFloor(floorIdx)
 	return F.teleportTo(wp, floorIdx == 4 and "Rooftop" or ("Lantai " .. tostring(floorIdx)))
 end
 
-function F.teleportMyRoom(roomIdx)
+function F.splitRoomId(roomId)
+	if ST.cfgLayout and type(ST.cfgLayout.split) == "function" then
+		local ok, lot, loc = pcall(ST.cfgLayout.split, roomId)
+		if ok and tonumber(lot) and tonumber(loc) then
+			return tonumber(lot), tonumber(loc)
+		end
+	end
+	local perLot = (ST.cfgLayout and tonumber(ST.cfgLayout.PerLot)) or 24
+	local lot = math.floor((roomId - 1) / perLot) + 1
+	local loc = ((roomId - 1) % perLot) + 1
+	return lot, loc
+end
+
+function F.getOpenCost(localSlot)
+	local tbl = (ST.cfgRooms and type(ST.cfgRooms.OpenCost) == "table") and ST.cfgRooms.OpenCost or FALLBACK_OPEN_COST
+	return tonumber(tbl[localSlot] or tbl[tostring(localSlot)])
+end
+
+function F.getNextRoomInfo(lotId)
+	lotId = math.clamp(tonumber(lotId) or 1, 1, 9)
+	local perLot = (ST.cfgLayout and tonumber(ST.cfgLayout.PerLot)) or 24
+	local maxPerLot = perLot
+	local st = ST.srvState
+	if st and type(st.Lots) == "table" and st.Lots[lotId] then
+		local fl = tonumber(st.Lots[lotId].Floors) or 1
+		local pf = (ST.cfgLayout and tonumber(ST.cfgLayout.PerFloor)) or 8
+		maxPerLot = math.min(perLot, fl * pf)
+	end
+	local ownedInLot = {}
+	if st and type(st.Rooms) == "table" then
+		for id in pairs(st.Rooms) do
+			local l, loc = F.splitRoomId(tonumber(id) or 1)
+			if l == lotId then ownedInLot[loc] = true end
+		end
+	else
+		local snap = ST.lastSnapshot
+		for _, rm in ipairs(snap and snap.rooms or {}) do
+			local l, loc = F.splitRoomId(rm.id)
+			if l == lotId then ownedInLot[loc] = true end
+		end
+	end
+	local nextLocal = nil
+	for i = 1, maxPerLot do
+		if not ownedInLot[i] then nextLocal = i; break end
+	end
+	if not nextLocal then return nil, nil, maxPerLot end
+	local globalId = (lotId - 1) * perLot + nextLocal
+	return globalId, F.getOpenCost(nextLocal), maxPerLot
+end
+
+function F.buyNextRoom(lotId, isAuto)
+	lotId = math.clamp(tonumber(lotId) or C.buyLot or 1, 1, 9)
+	local st = ST.srvState
+	if isAuto and st and type(st.Works) == "table" and next(st.Works) ~= nil then
+		return false, "Tukang sedang membangun"
+	end
+	local nextId, cost = F.getNextRoomInfo(lotId)
+	if not nextId then
+		if not isAuto then F.notify("Beli Kamar", ("Semua slot lantai aktif Lot %d sudah terbuka!"):format(lotId), 3) end
+		return false, "Lot penuh"
+	end
+	if isAuto and not cost then
+		return false, "Harga slot >16 belum di OpenCost"
+	end
+	local cash = st and tonumber(st.Cash) or nil
+	if cash and cost and cash < cost then
+		if not isAuto then
+			F.notify("Uang Kurang", ("Butuh %s (Cash: %s)"):format(F.formatRp(cost), F.formatRp(cash)), 3)
+		end
+		return false, "Uang kurang"
+	end
+	local res = F.invokeKost("Open", { Lot = lotId })
+	if type(res) == "table" and res.Room then
+		local msg = ("Berhasil buka Kamar R%d (Lot %d)!"):format(tonumber(res.Room) or nextId, lotId)
+		F.pushLog(msg)
+		if not isAuto then F.notify("Beli Kamar", msg, 3) end
+		return true, msg
+	end
+	if not isAuto then F.notify("Beli Kamar", "Server menolak (uang kurang / butuh buka lantai dulu).", 3) end
+	return false, "Ditolak server"
+end
+
+function F.teleportMyRoom(roomId)
 	local snap = ST.lastSnapshot or F.readMyKostSnapshot()
 	if not (snap and snap.plotName) then F.notify("Teleport", "Plot belum terdeteksi.", 2.5); return false end
+	local lotId, locId = F.splitRoomId(tonumber(roomId) or 1)
 	local estate = workspace:FindFirstChild("Estate")
-	local model = estate and estate:FindFirstChild(snap.plotName .. "_1_" .. tostring(roomIdx))
-	if not model then F.notify("Teleport", "Kamar R" .. tostring(roomIdx) .. " belum dibangun.", 2.5); return false end
+	local model = estate and (
+		estate:FindFirstChild(("%s_%d_%d"):format(snap.plotName, lotId, locId))
+		or estate:FindFirstChild(("%s_1_%d"):format(snap.plotName, tonumber(roomId) or 1))
+	)
+	if not model then
+		F.notify("Teleport", ("Kamar R%d (Lot %d) belum terlihat di Estate."):format(tonumber(roomId) or 1, lotId), 2.5)
+		return false
+	end
 	local door = model:FindFirstChild("Door")
 	local pos = (door and door:IsA("BasePart") and door.Position) or select(2, pcall(function() return model:GetPivot().Position end))
 	if not pos then return false end
-	return F.teleportTo(pos, "Kamar R" .. tostring(roomIdx))
+	return F.teleportTo(pos, ("Kamar R%d (L%d)"):format(tonumber(roomId) or 1, lotId))
 end
 
 function F.findNearestPlotTrash()
@@ -665,6 +865,111 @@ function F.findNearbyPrompts(maxRange)
 	return found
 end
 
+function F.stepRemoteAutomations(now)
+	if not ST.alive or ST.rpcBusy then return end
+	if not (C.autoClean or C.autoRepair or C.autoEvict or C.autoCatch or C.autoHangout or C.autoBuyRoom) then return end
+	if (now - ST.lastRpcStep) < 1.1 then return end
+	ST.lastRpcStep = now
+	ST.rpcBusy = true
+
+	task.spawn(function()
+		pcall(function()
+			if not ST.srvState then F.invokeKost("State") end
+			local st = ST.srvState
+			if type(st) ~= "table" then return end
+
+			-- 1. Auto Tangkap Maling (Catch) — pastikan Thief benar-benar aktif (bukan table kosong)
+			local thiefActive = (type(st.Thief) == "table" and next(st.Thief) ~= nil) or (type(st.Thief) ~= "table" and st.Thief == true)
+			if C.autoCatch and thiefActive then
+				local res = F.invokeKost("Catch")
+				if type(res) == "table" and res.Reward then
+					F.pushLog(("Maling tertangkap! +%s"):format(F.formatRp(res.Reward)))
+				end
+				return
+			end
+
+			-- 2. Auto Sapu Sampah (Clean, {Slot=slot}) -> +Rp5RB instan (handle array & map)
+			if C.autoClean then
+				local trashList, seenT = {}, {}
+				if type(st.Trash) == "table" then
+					for k, v in pairs(st.Trash) do
+						if v ~= false then
+							local slot = (type(v) == "number" and v)
+								or (type(v) == "table" and tonumber(v.Slot or v.Id))
+								or (v == true and tonumber(k))
+								or tonumber(v) or tonumber(k)
+							if slot and not seenT[slot] then seenT[slot] = true; table.insert(trashList, slot) end
+						end
+					end
+				end
+				if #trashList == 0 and ST.lastSnapshot and #ST.lastSnapshot.trashSlots > 0 then
+					for _, s in ipairs(ST.lastSnapshot.trashSlots) do
+						local n = tonumber(s); if n and not seenT[n] then seenT[n] = true; table.insert(trashList, n) end
+					end
+				end
+				if #trashList > 0 then
+					local slot = trashList[1]
+					if F.invokeKost("Clean", { Slot = slot }) then
+						F.pushLog(("Auto Clean Slot #%d (+Rp5RB)"):format(slot))
+					end
+					return
+				end
+			end
+
+			-- 3. Auto Perbaiki Kerusakan (RepairStart -> Repair) -> +Tip instan
+			if C.autoRepair and type(st.Rooms) == "table" then
+				for rId, rm in pairs(st.Rooms) do
+					if type(rm) == "table" and type(rm.Tenant) == "table" and rm.Tenant.Broken then
+						local r1 = F.invokeKost("RepairStart", { Room = tonumber(rId) or rm.Id })
+						if r1 then
+							task.wait(0.20)
+							local r2 = F.invokeKost("Repair")
+							if type(r2) == "table" then
+								F.pushLog(("Auto Repair R%s (+%s)"):format(tostring(rId), F.formatRp(r2.Tip or 0)))
+							end
+						end
+						return
+					end
+				end
+			end
+
+			-- 4. Auto Usir Penunggak yang Menolak Bayar (Evict)
+			if C.autoEvict and type(st.Rooms) == "table" then
+				for rId, rm in pairs(st.Rooms) do
+					if type(rm) == "table" and type(rm.Tenant) == "table" and rm.Tenant.Refuse and rm.Tenant.Due then
+						local r = F.invokeKost("Evict", { Room = tonumber(rId) or rm.Id })
+						if r then F.pushLog(("Auto Evict R%s (%s)"):format(tostring(rId), tostring(rm.Tenant.Name or ""))) end
+						return
+					end
+				end
+			end
+
+			-- 5. Auto Nimbrung Hangout (Join, {Group=id}) cooldown 20d/group
+			if C.autoHangout and type(st.Groups) == "table" then
+				local tNow = os.clock()
+				for _, g in pairs(st.Groups) do
+					local gid = type(g) == "table" and tonumber(g.Id) or nil
+					if gid and (tNow - (ST.lastHangoutById[gid] or 0)) >= 20 then
+						ST.lastHangoutById[gid] = tNow
+						if F.invokeKost("Join", { Group = gid }) then
+							F.pushLog(("Auto Hangout Grup #%d (penghuni makin betah)"):format(gid))
+						end
+						return
+					end
+				end
+			end
+
+			-- 6. Auto Buy Kamar Kos (Open, {Lot=C.buyLot}) cooldown 2.5d
+			if C.autoBuyRoom and (os.clock() - ST.lastBuyRoomTs) >= 2.5 then
+				ST.lastBuyRoomTs = os.clock()
+				local okBuy = F.buyNextRoom(C.buyLot, true)
+				if not okBuy then return end
+			end
+		end)
+		ST.rpcBusy = false
+	end)
+end
+
 function F.stepAutomation(now)
 	if not ST.alive then return end
 	if C.autoPrompt and HAS_FIREPROMPT and (now - ST.lastPromptAction) >= C.promptDelay then
@@ -683,6 +988,7 @@ function F.stepAutomation(now)
 			F.teleportTo(tPos, "Sampah Plot")
 		end
 	end
+	F.stepRemoteAutomations(now)
 end
 
 ------------------- PROTOCOL EXPORTER (UNTUK SAMBUNG KOSTREQUEST v2.1) -------------------
@@ -867,6 +1173,11 @@ function F.syncControls()
 		btn.BackgroundColor3 = on and T.Lime or T.CardSoft
 		btn.TextColor3 = on and T.Ink or T.Text
 	end
+	for lk, btn in pairs(UI.lotBtns) do
+		local on = (C.buyLot == lk)
+		btn.BackgroundColor3 = on and T.Lime or T.CardSoft
+		btn.TextColor3 = on and T.Ink or T.Text
+	end
 	if UI.themeTopBtn and UI.themeTopBtn.Parent then
 		UI.themeTopBtn.Text = (C.uiTheme == "light") and "DARK" or "LIGHT"
 	end
@@ -1027,45 +1338,158 @@ function F.buildTeleportTab(pTp)
 		bindClick(b, function() F.teleportPlotFloor(idx) end)
 	end
 
-	local rmCard = makeCard(pTp, { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 96) })
-	New("TextLabel", {
-		Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
+	-- Daftar Dinamis HANYA Kamar Milik Sendiri (otomatis ikut ST.srvState.Rooms + Workspace.Plots)
+	UI.roomTpCard = makeCard(pTp, { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 112) })
+	UI.roomTpTitleLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(10, 6), Size = UDim2.new(0.58, -10, 0, 16), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Green, Text = "TELEPORT PINTU KAMAR (R1..R16):", Parent = rmCard,
+		TextColor3 = T.Green, Text = "KAMAR SAYA (MEMUAT...):", Parent = UI.roomTpCard,
 	})
-	local rGrid = New("Frame", {
-		Position = UDim2.fromOffset(10, 24), Size = UDim2.new(1, -20, 0, 66), BackgroundTransparency = 1, Parent = rmCard,
-	}, { New("UIGridLayout", { CellSize = UDim2.new(0.125, -4, 0, 28), CellPadding = UDim2.fromOffset(4, 5), SortOrder = Enum.SortOrder.LayoutOrder }) })
-	for r = 1, 16 do
+	local btnTpIssue = New("TextButton", {
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 5), Size = UDim2.fromOffset(160, 20),
+		BackgroundColor3 = T.Amber, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8,
+		TextColor3 = T.Ink, Text = "TP KAMAR RUSAK / TAGIH", Parent = UI.roomTpCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+	bindClick(btnTpIssue, function()
+		local st = ST.srvState
+		if st and type(st.Rooms) == "table" then
+			for id, rm in pairs(st.Rooms) do
+				if type(rm) == "table" and type(rm.Tenant) == "table" and (rm.Tenant.Broken or rm.Tenant.Due) then
+					F.teleportMyRoom(tonumber(id) or rm.Id)
+					return
+				end
+			end
+		end
+		F.notify("Kamar", "Tidak ada kamar rusak atau jatuh tempo saat ini!", 2.5)
+	end)
+	UI.roomTpGrid = New("Frame", {
+		Position = UDim2.fromOffset(10, 30), Size = UDim2.new(1, -20, 1, -36), BackgroundTransparency = 1, Parent = UI.roomTpCard,
+	}, { New("UIGridLayout", { CellSize = UDim2.new(0.25, -4, 0, 28), CellPadding = UDim2.fromOffset(5, 5), SortOrder = Enum.SortOrder.LayoutOrder }) })
+end
+
+function F.syncRoomTeleportButtons(snap)
+	if not (UI.roomTpGrid and UI.roomTpGrid.Parent) then return end
+	local list = {}
+	local seen = {}
+	local st = ST.srvState
+	if st and type(st.Rooms) == "table" then
+		for id, rm in pairs(st.Rooms) do
+			local rid = tonumber(rm and rm.Id or id)
+			if rid and not seen[rid] then
+				seen[rid] = true
+				local ten = type(rm) == "table" and rm.Tenant or nil
+				local tag = "KSG"
+				if type(ten) == "table" then
+					if ten.Broken then tag = "RUSAK!"
+					elseif ten.Refuse and ten.Due then tag = "USIR!"
+					elseif ten.Due then tag = "TAGIH"
+					else tag = "ISI" end
+				end
+				table.insert(list, { id = rid, tag = tag })
+			end
+		end
+	end
+	for _, rm in ipairs(snap and snap.rooms or {}) do
+		if not seen[rm.id] then
+			seen[rm.id] = true
+			table.insert(list, { id = rm.id, tag = rm.tenantId and "ISI" or "KSG" })
+		end
+	end
+	table.sort(list, function(a, b) return a.id < b.id end)
+
+	local sigParts = {}
+	for _, x in ipairs(list) do table.insert(sigParts, x.id .. ":" .. x.tag) end
+	local sig = table.concat(sigParts, "|")
+	if sig == ST.lastRoomBtnSig then return end
+	ST.lastRoomBtnSig = sig
+
+	for _, ch in ipairs(UI.roomTpGrid:GetChildren()) do
+		if ch:IsA("TextButton") or ch:IsA("TextLabel") then ch:Destroy() end
+	end
+	if UI.roomTpTitleLbl then
+		UI.roomTpTitleLbl.Text = ("KAMAR SAYA (%d TERBUKA — KLIK TP):"):format(#list)
+	end
+	if #list == 0 then
+		UI.roomTpCard.Size = UDim2.new(1, 0, 0, 72)
+		New("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Font = Enum.Font.Gotham,
+			TextSize = 9, TextColor3 = T.Muted, Text = "Belum ada kamar terdeteksi (tunggu State / Plot).", Parent = UI.roomTpGrid,
+		})
+		return
+	end
+	local rows = math.ceil(#list / 4)
+	UI.roomTpCard.Size = UDim2.new(1, 0, 0, 38 + rows * 33)
+	for i, item in ipairs(list) do
+		local bg = item.tag == "RUSAK!" and T.Red
+			or ((item.tag == "TAGIH" or item.tag == "USIR!") and T.Amber
+			or (item.tag == "ISI" and T.CardSoft or T.BgDeep))
+		local tc = (item.tag == "RUSAK!" or item.tag == "TAGIH" or item.tag == "USIR!") and T.Ink or T.Text
 		local b = New("TextButton", {
-			LayoutOrder = r, BackgroundColor3 = T.CardSoft, BorderSizePixel = 0,
-			Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Text, Text = "R" .. tostring(r), Parent = rGrid,
+			LayoutOrder = i, BackgroundColor3 = bg, BorderSizePixel = 0,
+			Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = tc,
+			Text = ("R%d • %s"):format(item.id, item.tag), Parent = UI.roomTpGrid,
 		}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
-		bindClick(b, function() F.teleportMyRoom(r) end)
+		bindClick(b, function() F.teleportMyRoom(item.id) end)
 	end
 end
 
 function F.buildAutoTab(pAuto)
+	-- Kartu Utama: Beli Kamar Kos (100% Verified: InvokeServer("Open", {Lot=lotId}))
+	local buyCard = makeCard(pAuto, { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 102) })
+	New("TextLabel", {
+		Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = T.Lime, Text = "BELI / BUKA KAMAR KOS (KostRequest: Open)", Parent = buyCard,
+	})
+	UI.nextRoomLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(10, 22), Size = UDim2.new(1, -20, 0, 16), BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = T.Text, Text = "Menghitung kamar berikutnya & biaya...", Parent = buyCard,
+	})
+	local lotRow = New("Frame", {
+		Position = UDim2.fromOffset(10, 40), Size = UDim2.new(1, -20, 0, 22), BackgroundTransparency = 1, Parent = buyCard,
+	}, { New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5) }) })
+	for l = 1, 4 do
+		local lb = New("TextButton", {
+			Size = UDim2.new(0.25, -4, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0,
+			Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Text, Text = "Lot " .. tostring(l), Parent = lotRow,
+		}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+		bindClick(lb, function() C.buyLot = l; F.saveConfig(); F.syncControls(); pcall(F.refreshDashboard) end)
+		UI.lotBtns[l] = lb
+	end
+	local btnBuyNow = New("TextButton", {
+		Position = UDim2.fromOffset(10, 68), Size = UDim2.new(1, -20, 0, 26), BackgroundColor3 = T.Green,
+		BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Ink,
+		Text = "BELI / BUKA KAMAR BERIKUTNYA SEKARANG", Parent = buyCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	bindClick(btnBuyNow, function()
+		task.spawn(function() F.buyNextRoom(C.buyLot, false); pcall(F.refreshDashboard) end)
+	end)
+
+	-- 6 Toggle Otomasi Remote 100% Terverifikasi dari Client.Main (semua OFF default)
+	F.addSwitchRow(pAuto, 2, "AUTO BUY KAMAR KOS (Open)", "Otomatis buka kamar baru di Lot terpilih saat Cash cukup & tukang kosong", "autoBuyRoom", T.Lime)
+	F.addSwitchRow(pAuto, 3, "AUTO SAPU SAMPAH (Clean)", "Otomatis sapu sampah aktif via remote (+Rp5RB instan tanpa jalan)", "autoClean", T.Green)
+	F.addSwitchRow(pAuto, 4, "AUTO PERBAIKI KERUSAKAN (Repair)", "Otomatis perbaiki kamar rusak (RepairStart -> Repair) + ambil Tip", "autoRepair", T.Cyan)
+	F.addSwitchRow(pAuto, 5, "AUTO NIMBRUNG HANGOUT (Join)", "Otomatis ikut ngobrol grup penghuni tiap 20d agar penghuni makin betah", "autoHangout", T.Lime)
+	F.addSwitchRow(pAuto, 6, "AUTO USIR PENUNGGAK (Evict)", "Otomatis usir penghuni yang menolak bayar & jatuh tempo", "autoEvict", T.Amber)
+	F.addSwitchRow(pAuto, 7, "AUTO TANGKAP MALING (Catch)", "Otomatis kirim Catch saat event state.Thief aktif", "autoCatch", T.Red)
+
 	UI.promptSubLbl = F.addSwitchRow(
-		pAuto, 1, "AUTO PROMPT TERDEKAT",
+		pAuto, 8, "AUTO PROMPT TERDEKAT",
 		HAS_FIREPROMPT and ("Picu ProximityPrompt <= " .. tostring(C.promptRange) .. " stud (OFF default)")
 			or "Executor tidak mendukung fireproximityprompt",
 		"autoPrompt", T.Green
 	)
-	F.addSwitchRow(
-		pAuto, 2, "AUTO TP KE SAMPAH PLOT SENDIRI",
-		"Otomatis teleport ke Workspace.Estate.Trash di plotmu (OFF default)",
-		"autoTpTrash", T.Lime
-	)
+	F.addSwitchRow(pAuto, 9, "AUTO TP KE SAMPAH PLOT SENDIRI", "Teleport ke Workspace.Estate.Trash di plotmu (opsional)", "autoTpTrash", T.Cyan)
 
-	local rngCard = makeCard(pAuto, { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 54) })
+	local rngCard = makeCard(pAuto, { LayoutOrder = 10, Size = UDim2.new(1, 0, 0, 52) })
 	New("TextLabel", {
-		Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
-		Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+		Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBlack, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
 		TextColor3 = T.Cyan, Text = "JARAK AUTO PROMPT (STUD):", Parent = rngCard,
 	})
 	local rRow = New("Frame", {
-		Position = UDim2.fromOffset(10, 24), Size = UDim2.new(1, -20, 0, 22), BackgroundTransparency = 1, Parent = rngCard,
+		Position = UDim2.fromOffset(10, 22), Size = UDim2.new(1, -20, 0, 22), BackgroundTransparency = 1, Parent = rngCard,
 	}, { New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }) })
 	for _, rVal in ipairs({ 12, 22, 30, 40 }) do
 		local rb = New("TextButton", {
@@ -1076,27 +1500,28 @@ function F.buildAutoTab(pAuto)
 		UI.rangeBtns[rVal] = rb
 	end
 
+	-- 3 Fitur yang belum ada schema payload-nya (disajikan jujur, 0 tebakan!)
 	local LOCKED = {
-		{ "AUTO TAGIH SEWA / BAYAR (KostRequest)", "Terkunci: butuh schema argumen KostRequest dari tab PROTOKOL" },
-		{ "AUTO PERBAIKI KERUSAKAN (8 Tipe Damage)", "Terkunci: butuh nama action repair resmi dari Shared.Remotes / log" },
-		{ "AUTO UPGRADE ROI TERBAIK (Kamar & Staf)", "Terkunci: butuh format argumen upgrade KostRequest:InvokeServer" },
+		{ "AUTO TAGIH SEWA / BAYAR (Pay)", "Butuh bentuk payload Pay dari Screens/PayQR, PayCard, PayCash" },
+		{ "AUTO UPGRADE PERABOT / STAF",   "Butuh nama action & argumen dari Client/KostPanel" },
+		{ "AUTO CEK KTP & ANTAR PAKET",    "Butuh argumen CheckScreen & Errand dari Client/World" },
 	}
 	for idx, mod in ipairs(LOCKED) do
-		local c = makeCard(pAuto, { LayoutOrder = 3 + idx, Size = UDim2.new(1, 0, 0, 46) })
+		local c = makeCard(pAuto, { LayoutOrder = 10 + idx, Size = UDim2.new(1, 0, 0, 42) })
 		New("TextLabel", {
-			Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -96, 0, 15), BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -96, 0, 15), BackgroundTransparency = 1,
 			Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
 			TextColor3 = T.Text, Text = mod[1], Parent = c,
 		})
 		New("TextLabel", {
-			Position = UDim2.fromOffset(10, 22), Size = UDim2.new(1, -96, 0, 18), BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(10, 20), Size = UDim2.new(1, -96, 0, 18), BackgroundTransparency = 1,
 			Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left,
 			TextColor3 = T.Muted, Text = mod[2], Parent = c,
 		})
 		New("TextLabel", {
 			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(80, 20),
 			BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8,
-			TextColor3 = T.Amber, Text = "BUTUH SCHEMA", Parent = c,
+			TextColor3 = T.Amber, Text = "BUTUH LOG", Parent = c,
 		}, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 	end
 end
@@ -1216,7 +1641,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v2.0", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v2.1", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -1300,23 +1725,48 @@ end
 
 function F.refreshDashboard()
 	local snap = F.readMyKostSnapshot()
+	local st = ST.srvState
+	local cashTxt = (st and tonumber(st.Cash)) and F.formatRp(st.Cash) or "-"
+	local lvTxt   = (st and tonumber(st.Level)) and ("Lv" .. tostring(st.Level)) or "-"
+	local repTxt  = (st and tonumber(st.Reputation)) and (tostring(st.Reputation) .. "%") or "-"
+	local brokenN, dueN = 0, 0
+	if st and type(st.Rooms) == "table" then
+		for _, rm in pairs(st.Rooms) do
+			if type(rm) == "table" and type(rm.Tenant) == "table" then
+				if rm.Tenant.Broken then brokenN += 1 end
+				if rm.Tenant.Due then dueN += 1 end
+			end
+		end
+	end
+
 	if UI.subLbl and UI.subLbl.Parent then
-		UI.subLbl.Text = ("%s • %d/%d Kamar Terisi • Est %s/%dd • Event: %d"):format(
-			snap.plotName or "NoPlot", snap.occupiedRooms, #snap.rooms,
-			F.formatRp(snap.estRentPerCycle), snap.rentPeriod, #ST.changedEvents
+		UI.subLbl.Text = ("%s • Cash %s • %s • Rep %s • Rusak:%d Tagih:%d"):format(
+			snap.plotName or "NoPlot", cashTxt, lvTxt, repTxt, brokenN, dueN
 		)
 	end
 	if UI.kostSummaryLbl and UI.kostSummaryLbl.Parent then
 		local facNames = {}
 		for k in pairs(snap.facilities) do table.insert(facNames, k) end
 		table.sort(facNames)
-		UI.kostSummaryLbl.Text = ("%s (%s) • Lantai: %d | Taman Lv%d | Parkir Lv%d | Laundry Lv%d\nEst. Sewa: %s / %dd (Bonus Fasilitas +%d%%: %s)\nStaf Aktif (%d): %s (Gaji total %s)"):format(
-			snap.title, snap.plotName or "-", snap.floors, snap.garden, snap.parking, snap.laundry,
+		UI.kostSummaryLbl.Text = ("%s (%s) • Cash: %s • %s • Rep: %s\nEst. Sewa: %s/%dd (Fasilitas +%d%%: %s)\nStaf (%d): %s • Gaji: %s"):format(
+			snap.title, snap.plotName or "-", cashTxt, lvTxt, repTxt,
 			F.formatRp(snap.estRentPerCycle), snap.rentPeriod, snap.facBonusPct,
-			#facNames > 0 and table.concat(facNames, ",") or "Belum ada",
-			#snap.staffList, #snap.staffList > 0 and table.concat(snap.staffList, ",") or "-", F.formatRp(snap.staffSalary)
+			#facNames > 0 and table.concat(facNames, ",") or "-",
+			#snap.staffList, #snap.staffList > 0 and table.concat(snap.staffList, ",") or "-",
+			F.formatRp((st and tonumber(st.Salary)) or snap.staffSalary)
 		)
 	end
+	if UI.nextRoomLbl and UI.nextRoomLbl.Parent then
+		local nxtId, nxtCost, maxSlot = F.getNextRoomInfo(C.buyLot)
+		if not nxtId then
+			UI.nextRoomLbl.Text = ("Lot %d: semua %d kamar di lantai aktif sudah terbuka!"):format(C.buyLot, maxSlot)
+		else
+			local costStr = nxtCost and F.formatRp(nxtCost) or "Cek server"
+			local cukup = (st and tonumber(st.Cash) and nxtCost) and (tonumber(st.Cash) >= nxtCost and " [CUKUP]" or " [KURANG]") or ""
+			UI.nextRoomLbl.Text = ("Lot %d -> Kamar berikutnya: R%d | Biaya: %s | Cash: %s%s"):format(C.buyLot, nxtId, costStr, cashTxt, cukup)
+		end
+	end
+	pcall(F.syncRoomTeleportButtons, snap)
 	if UI.roomSummaryLbl and UI.roomSummaryLbl.Parent then
 		local lines = {}
 		for i = 1, math.min(5, #snap.rooms) do
@@ -1372,8 +1822,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v2.0 aktif — Live Kost Dashboard + ROI + Teleport + Protocol Exporter siap!")
-F.notify("AXAHUB — Simulator Bos Kos v2.0", "Aktif! Cek tab ROI UPGRADE & PROTOKOL untuk buka remote v2.1.", 4)
+F.pushLog("BosKos Hub v2.1 aktif — TP Kamar Dinamis + 6 Auto Remote Verified siap!")
+F.notify("AXAHUB — Simulator Bos Kos v2.1", "Aktif! TP Kamar milikmu + Auto Buy Kamar/Clean/Repair/Join/Evict/Catch siap.", 4)
 
 do
 	local lastRefresh = 0

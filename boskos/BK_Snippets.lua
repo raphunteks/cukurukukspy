@@ -251,19 +251,40 @@ function BK.collectGameData()
     placeVersion = game.PlaceVersion,
     capturedAt = os.date("!%Y-%m-%d %H:%M:%S UTC"),
     modules = {},
+    sharedRemotes = {},
+    liveState = nil,
   }
+  local shared = RS:FindFirstChild("Shared")
   local ok, desc = pcall(RS.GetDescendants, RS)
   if ok and type(desc) == "table" then
     local loaded = 0
     for _, inst in ipairs(desc) do
-      if loaded >= 40 then break end
-      if inst:IsA("ModuleScript") and isDataModule(inst.Name) then
+      if loaded >= 60 then break end
+      local inShared = shared and inst:IsDescendantOf(shared)
+      if inst:IsA("ModuleScript") and (inShared or isDataModule(inst.Name)) then
         local okR, mod = requireWithTimeout(inst, 0.35)
         if okR and type(mod) == "table" then
-          dump.modules[inst:GetFullName()] = mod
+          local full = inst:GetFullName()
+          dump.modules[full] = mod
           loaded += 1
+          if inst.Name == "Remotes" and inShared then
+            for rk, rv in pairs(mod) do
+              dump.sharedRemotes[tostring(rk)] = {
+                type = typeof(rv),
+                val = (typeof(rv) == "Instance") and pathOf(rv) or tostring(rv),
+              }
+            end
+          end
         end
       end
+    end
+  end
+  -- Snapshot live state resmi lewat KostRequest:InvokeServer("State")
+  local kr = RS:FindFirstChild("KostRequest")
+  if kr and kr:IsA("RemoteFunction") then
+    local okS, r1, r2 = pcall(function() return kr:InvokeServer("State") end)
+    if okS then
+      dump.liveState = (type(r2) == "table" and r2) or (type(r1) == "table" and r1) or nil
     end
   end
   return dump
@@ -316,26 +337,28 @@ function BK.saveAll()
   local ok1, err1, p1 = writeOut("BK_RemotesSnippet.lua", snipTxt)
   local ok2, err2, p2 = writeOut("BK_Profile.json", safeJson(BK.profile))
   local ok3, err3, p3 = writeOut("BK_GameData.json", safeJson(gd))
+  local ok5, err5, p5 = writeOut("BK_SharedRemotes.json", safeJson({ sharedRemotes = gd.sharedRemotes, liveState = gd.liveState }))
 
   local sumLines = {
-    "=== SIMULATOR BOS KOS SNIPPETS SUMMARY ===",
+    "=== SIMULATOR BOS KOS SNIPPETS SUMMARY (v1.2) ===",
     string.format("PlaceId: %s | Version: %s | UTC: %s", tostring(game.PlaceId), tostring(game.PlaceVersion), os.date("!%Y-%m-%d %H:%M:%S")),
-    string.format("Remotes: %d | Prompts: %d | Data Modules: %d", #BK.remotes, #BK.prompts, modCount),
+    string.format("Remotes: %d | Prompts: %d | Data Modules: %d | LiveState: %s", #BK.remotes, #BK.prompts, modCount, gd.liveState and "OK" or "nil"),
     "Saved Files:",
     "  1. " .. (ok1 and p1 or ("GAGAL: " .. tostring(err1))),
     "  2. " .. (ok2 and p2 or ("GAGAL: " .. tostring(err2))),
     "  3. " .. (ok3 and p3 or ("GAGAL: " .. tostring(err3))),
+    "  4. " .. (ok5 and p5 or ("GAGAL: " .. tostring(err5))),
     "",
     snipTxt,
   }
   local sumTxt = table.concat(sumLines, "\n")
   local ok4, err4, p4 = writeOut("SUMMARY_BK.txt", sumTxt)
-  BK.savedPaths = { snippet = p1, profile = p2, gamedata = p3, summary = p4 }
+  BK.savedPaths = { snippet = p1, profile = p2, gamedata = p3, sharedRemotes = p5, summary = p4 }
 
   if cap.setclipboard then pcall(setclipboard, sumTxt) end
-  local msg = (ok1 and ok2 and ok3 and ok4)
-    and string.format("[BK_Snippets] SAVED 4 file (%d remotes, %d prompts, %d modules) -> %s", #BK.remotes, #BK.prompts, modCount, p4 or OUT_DIR)
-    or ("[BK_Snippets] PARSIAL: " .. table.concat({ tostring(err1 or ""), tostring(err2 or ""), tostring(err3 or ""), tostring(err4 or "") }, " "))
+  local msg = (ok1 and ok2 and ok3 and ok4 and ok5)
+    and string.format("[BK_Snippets v1.2] SAVED 5 file (%d remotes, %d prompts, %d modules) -> %s", #BK.remotes, #BK.prompts, modCount, p4 or OUT_DIR)
+    or ("[BK_Snippets v1.2] PARSIAL: " .. table.concat({ tostring(err1 or ""), tostring(err2 or ""), tostring(err3 or ""), tostring(err4 or ""), tostring(err5 or "") }, " "))
   print(msg)
   return BK.savedPaths
 end
