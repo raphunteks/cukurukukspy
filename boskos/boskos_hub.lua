@@ -1386,9 +1386,14 @@ function F.scanActiveChallengeGui(now)
 	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	local jk = pg and pg:FindFirstChild("JuraganKost")
 	local canvas = jk and (jk:FindFirstChild("Canvas") or jk)
-	local target = canvas and (canvas:FindFirstChild("PayScreen") or canvas:FindFirstChild("CheckScreen"))
-	if not (target and target.Parent) then
+	local target = canvas and (
+		(isGuiNodeVisible(canvas:FindFirstChild("PayScreen")) and canvas:FindFirstChild("PayScreen"))
+		or (isGuiNodeVisible(canvas:FindFirstChild("CheckScreen")) and canvas:FindFirstChild("CheckScreen"))
+		or nil
+	)
+	if not target then
 		UI.scamBanner.Visible = false
+		ST.payScamDetected = false
 		return
 	end
 
@@ -1428,6 +1433,7 @@ function F.scanActiveChallengeGui(now)
 	end
 
 	UI.scamBanner.Visible = true
+	ST.payScamDetected = (#hits > 0)
 	if #hits > 0 then
 		UI.scamBanner.BackgroundColor3 = T.Red
 		UI.scamLbl.TextColor3 = Color3.new(1, 1, 1)
@@ -1452,18 +1458,28 @@ function F.scanActiveChallengeGui(now)
 end
 
 ------------------- PURE-GUI AUTO GESEK KARTU & TAHAN PIN (0 TEBAKAN REMOTE PAY) -------------------
-function F.guiInsetFor(guiObj)
-	local sg = guiObj and guiObj:FindFirstAncestorOfClass("ScreenGui")
-	if sg and sg.IgnoreGuiInset then return 0, 0 end
+function F.isDeepVisible(inst, stopAt)
+	if not (inst and inst.Parent) then return false end
+	local cur = inst
+	while cur and cur ~= stopAt and cur ~= game do
+		if cur:IsA("GuiObject") and not cur.Visible then return false end
+		if cur:IsA("LayerCollector") and not cur.Enabled then return false end
+		cur = cur.Parent
+	end
+	return true
+end
+
+-- Roblox Engine: AbsolutePosition SELALU relatif di bawah topbar (walau IgnoreGuiInset=true -> Y=-inset.Y), jadi VIM WAJIB selalu + GetGuiInset()!
+function F.guiInsetFor()
 	local ok, topLeft = pcall(function() return S.GuiService:GetGuiInset() end)
 	if ok and typeof(topLeft) == "Vector2" then return topLeft.X, topLeft.Y end
 	return 0, 0
 end
 
-function F.guiCenterScreen(guiObj)
+function F.guiCenterScreen(guiObj, rx, ry)
 	local ap, as = guiObj.AbsolutePosition, guiObj.AbsoluteSize
-	local ix, iy = F.guiInsetFor(guiObj)
-	return math.floor(ap.X + as.X * 0.5 + ix + 0.5), math.floor(ap.Y + as.Y * 0.5 + iy + 0.5)
+	local ix, iy = F.guiInsetFor()
+	return math.floor(ap.X + as.X * (rx or 0.5) + ix + 0.5), math.floor(ap.Y + as.Y * (ry or 0.5) + iy + 0.5)
 end
 
 function F.getOpenPayScreen()
@@ -1488,12 +1504,12 @@ function F.inspectPayCardUi(ps)
 	if not (okD and type(desc) == "table") then return nil, nil, nil, "" end
 	for i = 1, math.min(#desc, 350) do
 		local o = desc[i]
-		if o:IsA("GuiObject") and o.Visible then
+		if o:IsA("GuiObject") and F.isDeepVisible(o, ps) then
 			if o:IsA("ImageLabel") or o:IsA("ImageButton") then
 				local okI, img = pcall(function() return tostring(o.Image or "") end)
 				local idNum = okI and img:match("(%d+)") or nil
 				if idNum and cardIds[idNum] and o.AbsoluteSize.X >= 30 and o.AbsoluteSize.Y >= 30 then
-					cardObj = (o.Parent and o.Parent:IsA("GuiButton") and o.Parent.Visible) and o.Parent or o
+					cardObj = (o.Parent and o.Parent:IsA("GuiButton") and F.isDeepVisible(o.Parent, ps)) and o.Parent or o
 				elseif idNum and idNum == readerId and o.AbsoluteSize.Y >= 120 then
 					readerObj = o
 				end
@@ -1503,7 +1519,7 @@ function F.inspectPayCardUi(ps)
 					local up = string.upper(txt)
 					if string.find(up, "TUTUP MATA", 1, true) then
 						local b = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
-						if b and b.Visible then holdBtn = b end
+						if b and F.isDeepVisible(b, ps) then holdBtn = b end
 					elseif string.find(up, "GESEK KARTU", 1, true) or string.find(up, "TERLALU CEPAT", 1, true)
 						or string.find(up, "TERLALU LAMBAT", 1, true) or string.find(up, "MASUKKAN PIN", 1, true) then
 						lcdUp = lcdUp .. " " .. up
@@ -1552,10 +1568,10 @@ function F.stepPayCardGui(now)
 		ST.cardAttempts = 0
 		ST.cardSwipeDur = 0.58
 	end
-	if not C.autoPayCard or ST.payCardBusy then return end
+	if not C.autoPayCard or ST.payCardBusy or ST.payScamDetected then return end
 	if UI.mainWin and UI.mainWin.Visible then return end
 	if (now - ST.payScreenSeenAt) < 0.38 then return end
-	if (now - ST.lastCardTryAt) < 0.85 then return end
+	if (now - ST.lastCardTryAt) < 0.75 then return end
 
 	local holdBtn, cardObj, readerObj, lcdUp = F.inspectPayCardUi(ps)
 	if not holdBtn and not cardObj then return end
@@ -1565,8 +1581,8 @@ function F.stepPayCardGui(now)
 	task.spawn(function()
 		pcall(function()
 			-- STEP 2: Tombol "TAHAN: TUTUP MATA" aktif -> tekan & tahan sampai hilang/selesai!
-			if holdBtn and isGuiNodeVisible(holdBtn) then
-				local bx, by = F.guiCenterScreen(holdBtn)
+			if holdBtn and F.isDeepVisible(holdBtn, ps) then
+				local bx, by = F.guiCenterScreen(holdBtn, 0.5, 0.5)
 				F.pushLog("Auto PayCard: menahan 'TAHAN: TUTUP MATA' sampai PIN selesai...")
 				local usedVim = false
 				if S.VIM then
@@ -1580,7 +1596,7 @@ function F.stepPayCardGui(now)
 					F.fireBtnSignals(holdBtn, { "MouseButton1Down" })
 				end
 				local tStart = os.clock()
-				while ST.alive and isGuiNodeVisible(ps) and isGuiNodeVisible(holdBtn) and (os.clock() - tStart) < 9.0 do
+				while ST.alive and isGuiNodeVisible(ps) and F.isDeepVisible(holdBtn, ps) and (os.clock() - tStart) < 9.5 do
 					task.wait(0.08)
 				end
 				if usedVim and S.VIM then
@@ -1592,43 +1608,46 @@ function F.stepPayCardGui(now)
 				return
 			end
 
-			-- STEP 1: Gesek kartu ke bawah secara halus dengan kecepatan adaptif (anti TERLALU CEPAT / LAMBAT)
-			if cardObj and isGuiNodeVisible(cardObj) and S.VIM then
-				if ST.cardAttempts >= 8 then return end
+			-- STEP 1: Gesek kartu ke bawah dengan kecepatan konstan (Heartbeat) & adaptif (anti TERLALU CEPAT / LAMBAT)
+			if cardObj and F.isDeepVisible(cardObj, ps) and S.VIM then
+				if ST.cardAttempts >= 6 then return end
 				ST.cardAttempts += 1
 				if string.find(lcdUp, "TERLALU CEPAT", 1, true) then
-					ST.cardSwipeDur = math.clamp(ST.cardSwipeDur + 0.22, 0.32, 1.35)
+					ST.cardSwipeDur = math.clamp(ST.cardSwipeDur + 0.26, 0.30, 1.35)
 				elseif string.find(lcdUp, "TERLALU LAMBAT", 1, true) then
-					ST.cardSwipeDur = math.clamp(ST.cardSwipeDur - 0.16, 0.28, 1.35)
+					ST.cardSwipeDur = math.clamp(ST.cardSwipeDur - 0.18, 0.28, 1.35)
+				elseif ST.cardAttempts > 1 then
+					local fallbacks = { 0.60, 0.86, 0.42, 1.08, 0.32, 0.72 }
+					ST.cardSwipeDur = fallbacks[ST.cardAttempts] or 0.60
 				end
-				local sx, sy = F.guiCenterScreen(cardObj)
+				local sx, sy = F.guiCenterScreen(cardObj, 0.55, 0.50)
 				local cam = workspace.CurrentCamera
 				local vpY = (cam and cam.ViewportSize.Y) or 768
-				local _, iy = F.guiInsetFor(cardObj)
-				local targetEndY = sy + 240
-				if readerObj and isGuiNodeVisible(readerObj) then
+				local _, iy = F.guiInsetFor()
+				local targetEndY = sy + math.max(180, math.floor(cardObj.AbsoluteSize.Y * 1.4))
+				if readerObj and F.isDeepVisible(readerObj, ps) then
 					local rTopY = readerObj.AbsolutePosition.Y + iy
-					targetEndY = math.max(sy + 170, math.floor(rTopY + readerObj.AbsoluteSize.Y * 0.95))
+					targetEndY = math.max(sy + math.max(120, math.floor(readerObj.AbsoluteSize.Y * 0.45)), math.floor(rTopY + readerObj.AbsoluteSize.Y * 0.96))
 				end
-				local ey = math.clamp(targetEndY, sy + 140, math.floor(vpY - 18))
+				local ey = math.clamp(targetEndY, sy + 130, math.floor(vpY - 12))
 				local dur = ST.cardSwipeDur
-				local steps = 24
-				local stepWait = dur / steps
-				F.pushLog(("Auto PayCard: gesek kartu #%d (Y %d->%d dalam %.2fs)..."):format(ST.cardAttempts, sy, ey, dur))
+				F.pushLog(("Auto PayCard: gesek kartu #%d (X=%d, Y %d->%d, %.2fs)..."):format(ST.cardAttempts, sx, sy, ey, dur))
 				local lastY = sy
 				local pressed = false
 				pcall(function()
 					S.VIM:SendMouseMoveEvent(sx, sy, game)
-					task.wait(0.04)
+					task.wait(0.03)
 					S.VIM:SendMouseButtonEvent(sx, sy, 0, true, game, 1)
 					pressed = true
-					task.wait(0.04)
-					for s = 1, steps do
-						if not ST.alive or not isGuiNodeVisible(ps) then break end
-						local curY = math.floor(sy + (ey - sy) * (s / steps) + 0.5)
+					task.wait(0.03)
+					local t0 = os.clock()
+					while ST.alive and isGuiNodeVisible(ps) and F.isDeepVisible(cardObj, ps) do
+						local t = math.clamp((os.clock() - t0) / dur, 0, 1)
+						local curY = math.floor(sy + (ey - sy) * t + 0.5)
 						lastY = curY
 						S.VIM:SendMouseMoveEvent(sx, curY, game)
-						task.wait(stepWait)
+						if t >= 1 then break end
+						S.RunService.Heartbeat:Wait()
 					end
 					task.wait(0.03)
 				end)
