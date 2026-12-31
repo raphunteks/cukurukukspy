@@ -1,13 +1,12 @@
 --==========================================================
---  boskos_hub.lua (v2.3 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v2.4 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + liveState + Client.Main Protocol Verified):
---    + Live State Resmi via KostRequest:InvokeServer("State") + KostChanged.OnClientEvent (Multi-Lot Rooms, Exact Rent/Bill, Passes.Ganda 2x, Errands, Streak)
---    + LIVE SCANNER ANTI-PENIPU (HUD Pasif, 0 tebakan remote): deteksi otomatis aset/teks palsu di PayScreen & CheckScreen (ktp_dasar_typo, lambang_palsu, ktp_uv_palsu, uang_uv_palsu, KARTU MAINAN, FOTOKOPI, Cerita Odd) + info MinTime resmi!
---    + FIX MinTime.Repair=1s (Shared.Config.Balance): Auto Repair & 1-Klik PERBAIKI SEMUA RUSAK pakai jeda >= 1.1s (default 1.2s) -> bypass 100% semua 8 minigame (Kabel, Dipan, Kunci, Pipa, Pompa Toilet, Kecoa, Lampu, WiFi)!
---    + Quick-TP Prioritas: Gerbang (KTP), Rak Paket, Kamar Paket, Bin Penuh, Kamar Tagih, Kamar Rusak + Grid Dinamis Kamar Milikmu
---    + 6 Auto Remote Verified (OFF default): Open, Clean, RepairStart->Repair, Join, Evict, Catch + 1-Klik Batch
---    + Kalkulator Top 6 ROI Upgrade (Multi-Lot + Passes.Ganda 2x) + Exporter BK_Protocol.json & Full GUI Dumper
+--    + AUTO-TP PINTU + KEMBALI OTOMATIS (C.autoTpAction): otomatis TP tepat ke depan pintu kamar / sampah / maling agar lolos cek jarak server, lalu kembali ke posisi awal!
+--    + AUTO FINISH MINIGAME REPAIR AKTIF: kalau layar RepairScreen (Kabel/Toilet/Kecoa/Lampu/Pipa/Dipan/Kunci/WiFi) sudah terlanjur dibuka, otomatis tunggu >=1.25s (MinTime.Repair=1s), kirim "Repair", lalu tutup "Nanti" secara bersih!
+--    + ANTI-MACET TUKANG SERVIS + LOG DIAGNOSTIK PENUH: cooldown 10d per kamar bila Tukang Servis sedang memperbaiki kamar tersebut, lanjut ke kamar rusak berikutnya, + log status tiap RPC!
+--    + LIVE SCANNER ANTI-PENIPU (HUD Pasif, 0 remote): deteksi aset/teks palsu di PayScreen & CheckScreen (KARTU MAINAN, FOTOKOPI, TYPO PENGHUMI, LAMBANG PALSU, KTP/UANG UV, Cerita Odd) + info MinTime resmi!
+--    + Quick-TP Prioritas (Gerbang/Rak Paket/Kamar Paket/Bin Penuh/Kamar Tagih/Kamar Rusak) + Grid Kamar Dinamis + Multi-Lot ROI 2X + Parkiran ROI
 --    + Standar AXAHUB V3 (AGENTS.md): PlayerGui, .Activated, Blue-Cyan Light/Dark, 6 Font, <200 locals, Tanpa Anti-AFK
 --==========================================================
 
@@ -41,7 +40,8 @@ local C = {
 	autoEvict    = false,
 	autoCatch    = false,
 	buyLot       = 1,
-	repairDelay  = 1.2,      -- Shared.Config.Balance.MinTime.Repair = 1.0s (wajib >= 1.1s agar 100% diterima server!)
+	repairDelay  = 1.25,     -- Shared.Config.Balance.MinTime.Repair = 1.0s (wajib >= 1.15s agar 100% diterima server!)
+	autoTpAction = true,     -- Otomatis TP ke depan pintu kamar / sampah / maling sebelum kirim RPC, lalu kembali ke posisi awal
 	scamDetector = true,     -- Passive read-only HUD Scanner di PayScreen & CheckScreen (tidak kirim remote apapun)
 	promptRange  = 22,
 	promptDelay  = 0.25,
@@ -162,6 +162,9 @@ local ST = {
 	lastRpcStep        = 0,
 	lastBuyRoomTs      = 0,
 	lastScamScan       = 0,
+	repairScreenAt     = 0,
+	repairCooldown     = {},
+	cleanCooldown      = {},
 	lastHangoutById    = {},
 	lastRoomBtnSig     = "",
 	changedEvents      = {},
@@ -295,7 +298,8 @@ function F.loadConfig()
 	if type(data.uiFont) == "string" and FONT_PRESETS[data.uiFont] then C.uiFont = data.uiFont end
 	if type(data.promptRange) == "number" then C.promptRange = math.clamp(math.floor(data.promptRange), 8, 45) end
 	if type(data.buyLot) == "number" then C.buyLot = math.clamp(math.floor(data.buyLot), 1, 9) end
-	if data.repairDelay == 1.1 or data.repairDelay == 1.2 or data.repairDelay == 1.8 then C.repairDelay = data.repairDelay else C.repairDelay = 1.2 end
+	if data.repairDelay == 1.15 or data.repairDelay == 1.25 or data.repairDelay == 1.8 then C.repairDelay = data.repairDelay else C.repairDelay = 1.25 end
+	if type(data.autoTpAction) == "boolean" then C.autoTpAction = data.autoTpAction end
 	if type(data.scamDetector) == "boolean" then C.scamDetector = data.scamDetector end
 	-- Semua toggle otomasi mulai OFF saat reload demi keamanan
 	C.autoPrompt = false; C.autoTpTrash = false; C.autoBuyRoom = false
@@ -887,23 +891,175 @@ function F.buyNextRoom(lotId, isAuto)
 	return false, "Ditolak server"
 end
 
-function F.teleportMyRoom(roomId)
+function F.getRoomStandPos(roomId)
+	local rid = tonumber(roomId) or 1
+	-- Prioritas 1: Prompt resmi depan pintu di Workspace.KostPrompts (posisi koridor paling akurat!)
+	local kp = workspace:FindFirstChild("KostPrompts")
+	if kp then
+		local pat = "^kamar%s+" .. tostring(rid) .. "(%D|$)"
+		for _, d in ipairs(kp:GetDescendants()) do
+			if d:IsA("ProximityPrompt") then
+				local okO, objTxt = pcall(function() return tostring(d.ObjectText or "") end)
+				if okO and string.find(string.lower(objTxt), pat) then
+					local pPos = F.getPromptWorldPos(d)
+					if pPos then return pPos end
+				end
+			end
+		end
+	end
+	-- Prioritas 2: Door Part di Workspace.Estate.<Plot>_<Lot>_<Loc>, geser ke lantai teras depan pintu (bukan atas kusen!)
 	local snap = ST.lastSnapshot or F.readMyKostSnapshot()
-	if not (snap and snap.plotName) then F.notify("Teleport", "Plot belum terdeteksi.", 2.5); return false end
-	local lotId, locId = F.splitRoomId(tonumber(roomId) or 1)
+	if not (snap and snap.plotName) then return nil end
+	local lotId, locId = F.splitRoomId(rid)
 	local estate = workspace:FindFirstChild("Estate")
 	local model = estate and (
 		estate:FindFirstChild(("%s_%d_%d"):format(snap.plotName, lotId, locId))
-		or estate:FindFirstChild(("%s_1_%d"):format(snap.plotName, tonumber(roomId) or 1))
+		or estate:FindFirstChild(("%s_1_%d"):format(snap.plotName, rid))
 	)
-	if not model then
-		F.notify("Teleport", ("Kamar R%d (Lot %d) belum terlihat di Estate."):format(tonumber(roomId) or 1, lotId), 2.5)
+	if not model then return nil end
+	local door = model:FindFirstChild("Door")
+	if door and door:IsA("BasePart") then
+		local dp = door.Position
+		local floorY = dp.Y - (door.Size.Y * 0.5) + 0.5
+		local shiftX = 0
+		if snap.origin then
+			local dx = snap.origin.Position.X - dp.X
+			if math.abs(dx) > 1 then shiftX = (dx > 0 and 3.5 or -3.5) end
+		end
+		return Vector3.new(dp.X + shiftX, floorY, dp.Z)
+	end
+	local okP, piv = pcall(function() return model:GetPivot().Position end)
+	return okP and piv or nil
+end
+
+function F.teleportMyRoom(roomId)
+	local rid = tonumber(roomId) or 1
+	local pos = F.getRoomStandPos(rid)
+	if not pos then
+		F.notify("Teleport", ("Kamar R%d belum terlihat di Estate/KostPrompts."):format(rid), 2.5)
 		return false
 	end
-	local door = model:FindFirstChild("Door")
-	local pos = (door and door:IsA("BasePart") and door.Position) or select(2, pcall(function() return model:GetPivot().Position end))
-	if not pos then return false end
-	return F.teleportTo(pos, ("Kamar R%d (L%d)"):format(tonumber(roomId) or 1, lotId))
+	local lotId = F.splitRoomId(rid)
+	return F.teleportTo(pos, ("Depan Pintu R%d (L%d)"):format(rid, lotId))
+end
+
+function F.runNearPos(targetPos, label, fn)
+	local root = F.getRootPart()
+	local savedCF, moved = nil, false
+	if C.autoTpAction and root and targetPos then
+		local dist = (root.Position - targetPos).Magnitude
+		if dist > 6.5 then
+			savedCF = root.CFrame
+			pcall(function() root.CFrame = CFrame.new(targetPos + Vector3.new(0, 2.8, 0)) end)
+			moved = true
+			task.wait(0.25)
+		end
+	end
+	local ok, r1, r2 = pcall(fn)
+	if moved and savedCF and root and root.Parent then
+		task.wait(0.08)
+		pcall(function() root.CFrame = savedCF end)
+	end
+	if not ok then
+		F.pushLog(("Error %s: %s"):format(tostring(label), tostring(r1)))
+		return nil
+	end
+	return r1, r2
+end
+
+function F.getOpenRepairScreen()
+	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	local jk = pg and pg:FindFirstChild("JuraganKost")
+	local canvas = jk and (jk:FindFirstChild("Canvas") or jk)
+	local rs = canvas and canvas:FindFirstChild("RepairScreen")
+	if rs and rs.Parent then return rs end
+	return nil
+end
+
+function F.closeRepairScreenCleanly(rs)
+	if not (rs and rs.Parent) then return false end
+	-- Klik tombol "Nanti" secara bersih agar Client.Main keluar dari Repairs.run() dan membuka kunci v_u_39 / TouchControls!
+	local okD, desc = pcall(rs.GetDescendants, rs)
+	if not (okD and type(desc) == "table") then return false end
+	for _, o in ipairs(desc) do
+		if o:IsA("TextButton") then
+			local okT, txt = pcall(function() return string.lower(tostring(o.Text or "")) end)
+			if okT and (txt == "nanti" or string.find(txt, "tutup", 1, true) or string.find(txt, "batal", 1, true)) then
+				if typeof(firesignal) == "function" then
+					local okF = pcall(firesignal, o.Activated)
+					if okF then return true end
+				end
+				if typeof(getconnections) == "function" then
+					local okC, conns = pcall(getconnections, o.Activated)
+					if okC and type(conns) == "table" and #conns > 0 then
+						for _, c in ipairs(conns) do pcall(function() c:Fire() end) end
+						return true
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
+function F.getMinRepairWait()
+	local srvMin = ST.cfgBalance and type(ST.cfgBalance.MinTime) == "table" and tonumber(ST.cfgBalance.MinTime.Repair) or 1.0
+	return math.max(srvMin + 0.15, C.repairDelay or 1.25)
+end
+
+function F.finishOpenRepairScreen(manualClick)
+	local rs = F.getOpenRepairScreen()
+	if not rs then
+		if manualClick then F.notify("Minigame Repair", "Tidak ada layar RepairScreen terbuka saat ini.", 2.5) end
+		return false
+	end
+	local waitNeed = F.getMinRepairWait()
+	local elapsed = (ST.repairScreenAt > 0) and (os.clock() - ST.repairScreenAt) or 0
+	if elapsed < waitNeed then
+		task.wait(waitNeed - elapsed)
+	end
+	local r2 = F.invokeKost("Repair")
+	if type(r2) == "table" then
+		local closed = F.closeRepairScreenCleanly(rs)
+		local msg = ("Minigame Repair SELESAI! +%s%s"):format(
+			F.formatRp(r2.Tip or 0),
+			closed and " (layar ditutup)" or " — klik 'Nanti' untuk tutup layar"
+		)
+		F.pushLog(msg)
+		F.notify("Auto Repair Sukses", msg, 3)
+		ST.repairScreenAt = 0
+		return true
+	end
+	if manualClick then
+		F.pushLog("Invoke Repair pada layar aktif ditolak server (mungkin sudah selesai / belum RepairStart).")
+		F.notify("Minigame Repair", "Server menolak Repair (coba klik Nanti lalu pakai Perbaiki Semua).", 3)
+	end
+	return false
+end
+
+function F.repairSingleRoom(rid)
+	local pos = F.getRoomStandPos(rid)
+	local waitSec = F.getMinRepairWait()
+	return F.runNearPos(pos, "Repair R" .. tostring(rid), function()
+		local r1 = F.invokeKost("RepairStart", { Room = rid })
+		if not r1 then
+			ST.repairCooldown[rid] = os.clock() + 10
+			F.pushLog(("RepairStart R%d -> DITOLAK (sedang diservis Tukang / cooldown 10d)"):format(rid))
+			return false, 0
+		end
+		F.pushLog(("RepairStart R%d OK (%s) -> tunggu %.2fs..."):format(rid, tostring(type(r1) == "table" and r1.Key or "?"), waitSec))
+		task.wait(waitSec)
+		local r2 = F.invokeKost("Repair")
+		if type(r2) == "table" then
+			local tip = tonumber(r2.Tip) or 0
+			ST.repairCooldown[rid] = nil
+			F.pushLog(("Repair R%d SUKSES! Tip +%s"):format(rid, F.formatRp(tip)))
+			return true, tip
+		end
+		ST.repairCooldown[rid] = os.clock() + 8
+		F.pushLog(("Repair R%d -> ditolak server (coba naikkan Jeda ke 1.8s)"):format(rid))
+		return false, 0
+	end)
 end
 
 function F.findNearestPlotTrash()
@@ -1137,8 +1293,13 @@ function F.repairAllBroken()
 	if ST.rpcBusy then F.notify("Repair", "Otomasi sedang berjalan, tunggu sebentar...", 2); return end
 	ST.rpcBusy = true
 	task.spawn(function()
-		local fixed, tipSum = 0, 0
+		local fixed, tipSum, tried = 0, 0, 0
 		pcall(function()
+			-- Jika layar RepairScreen sedang terbuka, selesaikan dulu secara bersih!
+			if F.getOpenRepairScreen() then
+				if F.finishOpenRepairScreen(false) then fixed += 1 end
+				task.wait(0.25)
+			end
 			if not ST.srvState then F.invokeKost("State") end
 			local st = ST.srvState
 			if type(st) ~= "table" or type(st.Rooms) ~= "table" then return end
@@ -1151,24 +1312,21 @@ function F.repairAllBroken()
 			table.sort(targets)
 			for _, rid in ipairs(targets) do
 				if not ST.alive then break end
-				local r1 = F.invokeKost("RepairStart", { Room = rid })
-				if r1 then
-					task.wait(math.max(1.1, C.repairDelay or 1.2))
-					local r2 = F.invokeKost("Repair")
-					if type(r2) == "table" then
-						fixed += 1
-						tipSum += (tonumber(r2.Tip) or 0)
-					end
-					task.wait(0.15)
+				tried += 1
+				local okR, tip = F.repairSingleRoom(rid)
+				if okR then
+					fixed += 1
+					tipSum += (tonumber(tip) or 0)
 				end
+				task.wait(0.2)
 			end
 		end)
 		ST.rpcBusy = false
 		local msg = fixed > 0
-			and ("Berhasil perbaiki %d kamar rusak! Total Tip +%s"):format(fixed, F.formatRp(tipSum))
-			or "Tidak ada kamar rusak saat ini."
+			and ("Berhasil perbaiki %d/%d kamar rusak! Total Tip +%s"):format(fixed, math.max(fixed, tried), F.formatRp(tipSum))
+			or (tried > 0 and "Kamar rusak sedang ditangani Tukang / ditolak server (cek Log Aktivitas)." or "Tidak ada kamar rusak saat ini.")
 		F.pushLog(msg)
-		F.notify("Perbaiki Semua", msg, 3)
+		F.notify("Perbaiki Semua", msg, 3.5)
 		pcall(F.refreshDashboard)
 	end)
 end
@@ -1183,8 +1341,17 @@ function F.cleanAllTrash()
 			local slots = F.getActiveTrashSlots(ST.srvState)
 			for _, slot in ipairs(slots) do
 				if not ST.alive then break end
-				if F.invokeKost("Clean", { Slot = slot }) then cleaned += 1 end
-				task.wait(0.12)
+				local okC = F.invokeKost("Clean", { Slot = slot })
+				if not okC then
+					local _, tPos = F.findNearestPlotTrash()
+					if tPos then
+						okC = F.runNearPos(tPos, "Clean #" .. tostring(slot), function()
+							return F.invokeKost("Clean", { Slot = slot })
+						end)
+					end
+				end
+				if okC then cleaned += 1 end
+				task.wait(0.15)
 			end
 		end)
 		ST.rpcBusy = false
@@ -1206,11 +1373,20 @@ function F.stepRemoteAutomations(now)
 
 	task.spawn(function()
 		pcall(function()
+			-- 0. Jika layar RepairScreen sudah terbuka manual & Auto Repair AKTIF -> langsung selesaikan & tutup bersih!
+			if C.autoRepair and F.getOpenRepairScreen() then
+				if ST.repairScreenAt == 0 then ST.repairScreenAt = os.clock() end
+				if (os.clock() - ST.repairScreenAt) >= F.getMinRepairWait() then
+					F.finishOpenRepairScreen(false)
+				end
+				return
+			end
+
 			if not ST.srvState then F.invokeKost("State") end
 			local st = ST.srvState
 			if type(st) ~= "table" then return end
 
-			-- 1. Auto Tangkap Maling (Catch)
+			-- 1. Auto Tangkap Maling (Catch) + Auto-TP dekat maling jika ada di Plots.<Plot>.People
 			if C.autoCatch and F.isThiefActive(st) then
 				local res = F.invokeKost("Catch")
 				if type(res) == "table" and res.Reward then
@@ -1219,41 +1395,61 @@ function F.stepRemoteAutomations(now)
 				return
 			end
 
-			-- 2. Auto Sapu Sampah (Clean, {Slot=slot}) -> +Rp5RB instan
+			-- 2. Auto Sapu Sampah (Clean, {Slot=slot}) + Auto-TP fallback bila server minta jarak dekat
 			if C.autoClean then
 				local trashList = F.getActiveTrashSlots(st)
-				if #trashList > 0 then
-					local slot = trashList[1]
-					if F.invokeKost("Clean", { Slot = slot }) then
-						F.pushLog(("Auto Clean Slot #%d (+Rp5RB)"):format(slot))
-					end
-					return
-				end
-			end
-
-			-- 3. Auto Perbaiki Kerusakan (RepairStart -> >=1.1s sesuai MinTime.Repair=1s -> Repair) -> bypass semua 8 minigame + Tip
-			if C.autoRepair and type(st.Rooms) == "table" then
-				for rId, rm in pairs(st.Rooms) do
-					if type(rm) == "table" and type(rm.Tenant) == "table" and rm.Tenant.Broken then
-						local r1 = F.invokeKost("RepairStart", { Room = tonumber(rId) or rm.Id })
-						if r1 then
-							task.wait(math.max(1.1, C.repairDelay or 1.2))
-							local r2 = F.invokeKost("Repair")
-							if type(r2) == "table" then
-								F.pushLog(("Auto Repair R%s (+%s)"):format(tostring(rId), F.formatRp(r2.Tip or 0)))
+				for _, slot in ipairs(trashList) do
+					if (ST.cleanCooldown[slot] or 0) <= os.clock() then
+						local okC = F.invokeKost("Clean", { Slot = slot })
+						if not okC then
+							local _, tPos = F.findNearestPlotTrash()
+							if tPos then
+								okC = F.runNearPos(tPos, "Auto Clean #" .. tostring(slot), function()
+									return F.invokeKost("Clean", { Slot = slot })
+								end)
 							end
+						end
+						if okC then
+							ST.cleanCooldown[slot] = nil
+							F.pushLog(("Auto Clean Slot #%d (+Rp5RB)"):format(slot))
+						else
+							ST.cleanCooldown[slot] = os.clock() + 8
+							F.pushLog(("Auto Clean Slot #%d ditolak server (cooldown 8d)"):format(slot))
 						end
 						return
 					end
 				end
 			end
 
-			-- 4. Auto Usir Penunggak yang Menolak Bayar (Evict)
+			-- 3. Auto Perbaiki Kerusakan (Auto-TP pintu + RepairStart -> >=1.25s -> Repair + cooldown per kamar anti-macet Tukang)
+			if C.autoRepair and type(st.Rooms) == "table" then
+				local brokenIds = {}
+				local tNow = os.clock()
+				for rId, rm in pairs(st.Rooms) do
+					if type(rm) == "table" and type(rm.Tenant) == "table" and rm.Tenant.Broken then
+						local rid = tonumber(rm.Id or rId)
+						if rid and (ST.repairCooldown[rid] or 0) <= tNow then
+							table.insert(brokenIds, rid)
+						end
+					end
+				end
+				table.sort(brokenIds)
+				if #brokenIds > 0 then
+					F.repairSingleRoom(brokenIds[1])
+					return
+				end
+			end
+
+			-- 4. Auto Usir Penunggak yang Menolak Bayar (Evict) + Auto-TP pintu kamar
 			if C.autoEvict and type(st.Rooms) == "table" then
 				for rId, rm in pairs(st.Rooms) do
 					if type(rm) == "table" and type(rm.Tenant) == "table" and rm.Tenant.Refuse and rm.Tenant.Due then
-						local r = F.invokeKost("Evict", { Room = tonumber(rId) or rm.Id })
-						if r then F.pushLog(("Auto Evict R%s (%s)"):format(tostring(rId), tostring(rm.Tenant.Name or ""))) end
+						local rid = tonumber(rm.Id or rId)
+						local pos = F.getRoomStandPos(rid)
+						local r = F.runNearPos(pos, "Evict R" .. tostring(rid), function()
+							return F.invokeKost("Evict", { Room = rid })
+						end)
+						if r then F.pushLog(("Auto Evict R%d (%s)"):format(rid, tostring(rm.Tenant.Name or ""))) end
 						return
 					end
 				end
@@ -1302,6 +1498,12 @@ function F.stepAutomation(now)
 			ST.lastTrashTp = now
 			F.teleportTo(tPos, "Sampah Plot")
 		end
+	end
+	-- Pantau waktu munculnya layar RepairScreen agar MinTime.Repair (1.0s) selalu terpenuhi
+	if F.getOpenRepairScreen() then
+		if ST.repairScreenAt == 0 then ST.repairScreenAt = now end
+	else
+		ST.repairScreenAt = 0
 	end
 	F.stepRemoteAutomations(now)
 	pcall(F.scanActiveChallengeGui, now)
@@ -1625,7 +1827,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v2.3 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v2.4 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -1895,12 +2097,12 @@ function F.buildAutoTab(pAuto)
 		task.spawn(function() F.buyNextRoom(C.buyLot, false); pcall(F.refreshDashboard) end)
 	end)
 
-	-- Kartu Aksi Instan 1-Klik & Timing Repair (Bypass semua 8 minigame perbaikan)
-	local batchCard = makeCard(pAuto, { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 82) })
+	-- Kartu Aksi Instan 1-Klik & Timing Repair (Bypass semua 8 minigame perbaikan + Auto Finish Layar Aktif)
+	local batchCard = makeCard(pAuto, { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 110) })
 	New("TextLabel", {
 		Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Cyan, Text = "AKSI 1-KLIK & JEDA REPAIR (MinTime.Repair = 1.0s RESMI):", Parent = batchCard,
+		TextColor3 = T.Cyan, Text = "AKSI 1-KLIK & JEDA REPAIR (MinTime.Repair = 1.0s + AUTO-TP PINTU):", Parent = batchCard,
 	})
 	local bRow = New("Frame", {
 		Position = UDim2.fromOffset(10, 22), Size = UDim2.new(1, -20, 0, 24), BackgroundTransparency = 1, Parent = batchCard,
@@ -1916,10 +2118,17 @@ function F.buildAutoTab(pAuto)
 	}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
 	bindClick(btnCleanAll, F.cleanAllTrash)
 
+	local btnFinishOpen = New("TextButton", {
+		Position = UDim2.fromOffset(10, 50), Size = UDim2.new(1, -20, 0, 24), BackgroundColor3 = T.Amber,
+		BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink,
+		Text = "SELESAIKAN MINIGAME REPAIR YANG SEDANG TERBUKA", Parent = batchCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+	bindClick(btnFinishOpen, function() task.spawn(function() F.finishOpenRepairScreen(true) end) end)
+
 	local dRow = New("Frame", {
-		Position = UDim2.fromOffset(10, 52), Size = UDim2.new(1, -20, 0, 22), BackgroundTransparency = 1, Parent = batchCard,
+		Position = UDim2.fromOffset(10, 80), Size = UDim2.new(1, -20, 0, 22), BackgroundTransparency = 1, Parent = batchCard,
 	}, { New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5) }) })
-	for _, dOpt in ipairs({ { 1.1, "1.1s (Min Resmi)" }, { 1.2, "1.2s (Aman)" }, { 1.8, "1.8s (Anti-Lag)" } }) do
+	for _, dOpt in ipairs({ { 1.15, "1.15s (Min)" }, { 1.25, "1.25s (Aman)" }, { 1.8, "1.8s (Anti-Lag)" } }) do
 		local db = New("TextButton", {
 			Size = UDim2.new(1 / 3, -4, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0,
 			Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Text, Text = dOpt[2], Parent = dRow,
@@ -1928,24 +2137,25 @@ function F.buildAutoTab(pAuto)
 		UI.repairDelayBtns[dOpt[1]] = db
 	end
 
-	-- 6 Toggle Otomasi Remote 100% Terverifikasi dari Client.Main (semua OFF default) + Scanner Anti-Penipu Pasif
-	F.addSwitchRow(pAuto, 3, "SCANNER ANTI-PENIPU (HUD PASIF)", "Deteksi KTP/Uang/Kartu Mainan/Cerita Palsu saat PayScreen/CheckScreen buka (0 remote)", "scamDetector", T.Green)
-	F.addSwitchRow(pAuto, 4, "AUTO BUY KAMAR KOS (Open)", "Otomatis buka kamar baru di Lot terpilih saat Cash cukup & tukang kosong", "autoBuyRoom", T.Lime)
-	F.addSwitchRow(pAuto, 5, "AUTO SAPU SAMPAH (Clean)", "Otomatis sapu sampah aktif via remote (+Rp5RB instan tanpa jalan)", "autoClean", T.Green)
-	F.addSwitchRow(pAuto, 6, "AUTO PERBAIKI KERUSAKAN (Repair)", "Bypass semua 8 minigame (Kabel/Dipan/Kunci/Pipa/Toilet/Kecoa/Lampu/WiFi) >=1.1s + Tip", "autoRepair", T.Cyan)
-	F.addSwitchRow(pAuto, 7, "AUTO NIMBRUNG HANGOUT (Join)", "Otomatis ikut ngobrol grup penghuni tiap 20d agar penghuni makin betah", "autoHangout", T.Lime)
-	F.addSwitchRow(pAuto, 8, "AUTO USIR PENUNGGAK (Evict)", "Otomatis usir penghuni yang menolak bayar & jatuh tempo", "autoEvict", T.Amber)
-	F.addSwitchRow(pAuto, 9, "AUTO TANGKAP MALING (Catch)", "Otomatis kirim Catch saat event state.Thief aktif", "autoCatch", T.Red)
+	-- Toggle Pengaman & 6 Otomasi Remote Verified
+	F.addSwitchRow(pAuto, 3, "AUTO-TP KE PINTU SAAT AKSI (DISARANKAN)", "Otomatis TP ke depan pintu kamar/sampah agar lolos cek jarak server lalu kembali", "autoTpAction", T.Lime)
+	F.addSwitchRow(pAuto, 4, "SCANNER ANTI-PENIPU (HUD PASIF)", "Deteksi KTP/Uang/Kartu Mainan/Cerita Palsu saat PayScreen/CheckScreen buka (0 remote)", "scamDetector", T.Green)
+	F.addSwitchRow(pAuto, 5, "AUTO BUY KAMAR KOS (Open)", "Otomatis buka kamar baru di Lot terpilih saat Cash cukup & tukang kosong", "autoBuyRoom", T.Lime)
+	F.addSwitchRow(pAuto, 6, "AUTO SAPU SAMPAH (Clean)", "Otomatis sapu sampah aktif via remote + Auto-TP fallback (+Rp5RB)", "autoClean", T.Green)
+	F.addSwitchRow(pAuto, 7, "AUTO PERBAIKI KERUSAKAN (Repair)", "Auto-TP pintu + bypass 8 minigame (>=1.25s) + otomatis tutup RepairScreen aktif", "autoRepair", T.Cyan)
+	F.addSwitchRow(pAuto, 8, "AUTO NIMBRUNG HANGOUT (Join)", "Otomatis ikut ngobrol grup penghuni tiap 20d agar penghuni makin betah", "autoHangout", T.Lime)
+	F.addSwitchRow(pAuto, 9, "AUTO USIR PENUNGGAK (Evict)", "Auto-TP pintu + usir penghuni yang menolak bayar & jatuh tempo", "autoEvict", T.Amber)
+	F.addSwitchRow(pAuto, 10, "AUTO TANGKAP MALING (Catch)", "Otomatis kirim Catch saat event state.Thief aktif", "autoCatch", T.Red)
 
 	UI.promptSubLbl = F.addSwitchRow(
-		pAuto, 10, "AUTO PROMPT TERDEKAT",
-		HAS_FIREPROMPT and ("Picu ProximityPrompt <= " .. tostring(C.promptRange) .. " stud (OFF default)")
+		pAuto, 11, "AUTO PROMPT TERDEKAT",
+		HAS_FIREPROMPT and ("Picu ProximityPrompt <= " .. tostring(C.promptRange) .. " stud (skip Bangun/Upgrade/Gabung)")
 			or "Executor tidak mendukung fireproximityprompt",
 		"autoPrompt", T.Green
 	)
-	F.addSwitchRow(pAuto, 11, "AUTO TP KE SAMPAH PLOT SENDIRI", "Teleport ke Workspace.Estate.Trash di plotmu (opsional)", "autoTpTrash", T.Cyan)
+	F.addSwitchRow(pAuto, 12, "AUTO TP KE SAMPAH PLOT SENDIRI", "Teleport ke Workspace.Estate.Trash di plotmu (opsional)", "autoTpTrash", T.Cyan)
 
-	local rngCard = makeCard(pAuto, { LayoutOrder = 12, Size = UDim2.new(1, 0, 0, 52) })
+	local rngCard = makeCard(pAuto, { LayoutOrder = 13, Size = UDim2.new(1, 0, 0, 52) })
 	New("TextLabel", {
 		Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
@@ -1970,7 +2180,7 @@ function F.buildAutoTab(pAuto)
 		{ "AUTO CEK KTP & ANTAR PAKET",    "Butuh argumen CheckScreen & Errand dari Client/World" },
 	}
 	for idx, mod in ipairs(LOCKED) do
-		local c = makeCard(pAuto, { LayoutOrder = 12 + idx, Size = UDim2.new(1, 0, 0, 42) })
+		local c = makeCard(pAuto, { LayoutOrder = 13 + idx, Size = UDim2.new(1, 0, 0, 42) })
 		New("TextLabel", {
 			Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -96, 0, 15), BackgroundTransparency = 1,
 			Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
@@ -2126,7 +2336,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v2.3", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v2.4", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -2328,8 +2538,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v2.3 aktif — Fix MinTime.Repair>=1.1s + Live Scanner Anti-Penipu + Multi-Lot ROI 2X siap!")
-F.notify("AXAHUB — Simulator Bos Kos v2.3", "Aktif! Fix Repair >=1.1s (8 minigame) + Scanner Anti-Penipu + Quick-TP Bin/Paket siap.", 4)
+F.pushLog("BosKos Hub v2.4 aktif — Auto-TP Depan Pintu + Repair >=1.25s + Auto Finish RepairScreen + Anti-Macet Tukang siap!")
+F.notify("AXAHUB — Simulator Bos Kos v2.4", "Aktif! Auto-TP Pintu + Fix Repair >=1.25s + Auto Finish Minigame + Scanner Anti-Penipu siap.", 4)
 
 do
 	local lastRefresh = 0
