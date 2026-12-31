@@ -92,12 +92,16 @@ local function syncLWProfile()
 end
 
 local getSquadRoot -- forward-declared for live squad & ESP helpers
-local getLiveSquad -- forward-declared so CFG.Troops.get returns live in-run squad count
+local Squad = {
+  arenaHalf = 10.5, arenaTrack = nil,
+  liveDpsEst = 0,
+  barrelTrack = setmetatable({}, { __mode = "k" }),
+}
 
 local CFG = {
   Zombie = {
     container = campaignWorld,
-    namePatterns = { "enemygroup_" },
+    namePatterns = { "enemygroup_", "boss" },
     excludePatterns = { "soldier_", "lobbyplayer_" },
     espRange = 350,
   },
@@ -128,8 +132,8 @@ local CFG = {
   Troops = {
     -- Realtime in-run squad count (falls back to lobby start squad 1 + bonusSoldiers + permanentSoldier)
     get = function()
-      if getLiveSquad then
-        local live = getLiveSquad()
+      if Squad.getLive then
+        local live = Squad.getLive()
         if live and live > 0 then return live end
       end
       return type(LWServer.bonusSoldiers) == "number" and (1 + LWServer.bonusSoldiers + (LWServer.permanentSoldier and 1 or 0)) or nil
@@ -1219,49 +1223,123 @@ local function modelCenter(obj)
   return r and r.Position or nil
 end
 
--- Live squad & barrel DPS/TTK helpers (verified from Data.GameConfig & tree.txt)
-local function getStartSquad()
+-- Live squad, arena width & barrel DPS/TTK helpers (packed in Squad table to save top-level locals)
+function Squad.getStart()
   local bonus = type(LWServer.bonusSoldiers) == "number" and LWServer.bonusSoldiers or 0
   local perm = LWServer.permanentSoldier and 1 or 0
   return 1 + bonus + perm
 end
 
-getLiveSquad = function()
+function Squad.isSoldierModel(ch, sqRootPos)
+  if not ch:IsA("Model") then return false, 1 end
+  if ch == LocalPlayer.Character or Players:GetPlayerFromCharacter(ch) then return false, 1 end
+  local ln = string.lower(ch.Name)
+  if string.find(ln, "lobbyplayer", 1, true) or string.find(ln, "enemy", 1, true)
+    or string.find(ln, "boss", 1, true) or string.find(ln, "barrel", 1, true)
+    or string.find(ln, "gate", 1, true) or string.find(ln, "coin", 1, true)
+    or string.find(ln, "env_", 1, true) or string.find(ln, "lobbystart", 1, true) then
+    return false, 1
+  end
+  local tierStr = string.match(ch.Name, "^Soldier_T(%d+)")
+  local tierAttr = ch:GetAttribute("Tier")
+  local isExplicit = tierStr ~= nil or ch:GetAttribute("PlayerAvatar") == true or type(tierAttr) == "number"
+    or string.find(ln, "soldier", 1, true) ~= nil or string.find(ln, "follower", 1, true) ~= nil
+    or string.find(ln, "troop", 1, true) ~= nil or string.find(ln, "recruit", 1, true) ~= nil
+  local r = rootOf(ch)
+  if not (r and sane(r.Position) and r.Position.Y > -20) then return false, 1 end
+  if not isExplicit then
+    -- Fallback: player-avatar clone clustered near Soldier_T1 during a run
+    if not (sqRootPos and (r.Position - sqRootPos).Magnitude <= 28) then return false, 1 end
+    if not (ch:FindFirstChild("HumanoidRootPart") or ch:FindFirstChildOfClass("Humanoid")) then return false, 1 end
+  end
+  local tier = tonumber(tierAttr) or tonumber(tierStr) or 1
+  if not tier or tier ~= tier then tier = 1 end
+  if tier < 1 then tier = 1 elseif tier > 6 then tier = 6 end
+  return true, tier
+end
+
+function Squad.getLive()
   local cw = campaignWorld()
+  local sqRoot
+  if getSquadRoot then _, _, sqRoot = getSquadRoot() end
+  local sqPos = (sqRoot and sane(sqRoot.Position)) and sqRoot.Position or nil
+  local onTrack = sqPos ~= nil and sqPos.Z > 0.5
+  local startSq = Squad.getStart()
+  if not onTrack then return startSq, startSq, 1, 1.0 end
+
   local total, models = 0, 0
-  if cw then
-    for _, ch in ipairs(cw:GetChildren()) do
-      if ch:IsA("Model") then
-        local tierStr = string.match(ch.Name, "^Soldier_T(%d+)")
-        local tierAttr = ch:GetAttribute("Tier")
-        if tierStr or (ch:GetAttribute("PlayerAvatar") == true) or type(tierAttr) == "number" then
+  local minX, maxX = nil, nil
+  local seen = {}
+  local function scanContainer(container)
+    if not container then return end
+    for _, ch in ipairs(container:GetChildren()) do
+      if ch:IsA("Model") and not seen[ch] then
+        local okS, tier = Squad.isSoldierModel(ch, sqPos)
+        if okS then
+          seen[ch] = true
+          -- Data.GameConfig.SOLDIER_MERGE_BASE = 3 (T1=1, T2=3, T3=9, T4=27)
+          total += math.floor(3 ^ (tier - 1) + 0.5)
+          models += 1
           local r = rootOf(ch)
-          if r and sane(r.Position) and r.Position.Y > -20 then
-            local tier = tonumber(tierAttr) or tonumber(tierStr) or 1
-            if tier < 1 then tier = 1 elseif tier > 6 then tier = 6 end
-            -- Data.GameConfig.SOLDIER_MERGE_BASE = 3 (T1=1, T2=3, T3=9, T4=27)
-            total += math.floor(3 ^ (tier - 1) + 0.5)
-            models += 1
+          if r and sane(r.Position) then
+            local x = r.Position.X
+            if not minX or x < minX then minX = x end
+            if not maxX or x > maxX then maxX = x end
           end
+        end
+      elseif ch:IsA("Folder") then
+        local fln = string.lower(ch.Name)
+        if string.find(fln, "soldier", 1, true) or string.find(fln, "squad", 1, true)
+          or string.find(fln, "follower", 1, true) or string.find(fln, "unit", 1, true) then
+          scanContainer(ch)
         end
       end
     end
   end
-  local startSq = getStartSquad()
-  local sqRoot
-  if getSquadRoot then _, _, sqRoot = getSquadRoot() end
-  local onTrack = sqRoot and sane(sqRoot.Position) and sqRoot.Position.Z > 0.5
-  if not onTrack then return startSq, startSq, models end
-  return (total > 0 and total or startSq), startSq, models
+  scanContainer(cw)
+
+  local spreadHalf = (minX and maxX) and math.clamp((maxX - minX) * 0.5, 0.8, 6.5) or 1.0
+  return (total > 0 and total or startSq), startSq, models, spreadHalf
 end
 
-local function getSquadDPS()
-  local live = getLiveSquad()
+function Squad.getArenaHalfWidth()
+  local cw = campaignWorld()
+  local tr = cw and cw:FindFirstChild("Track")
+  if tr and Squad.arenaTrack == tr then return Squad.arenaHalf end
+  local bestHalf = CFG.Autopilot.halfWidth or 10.5
+  if tr then
+    for _, d in ipairs(tr:GetDescendants()) do
+      if d:IsA("BasePart") and sane(d.Position) and math.abs(d.Position.Y) < 4 then
+        local sz = d.Size
+        -- Verified from Track.env_04_Winter: road Chunk_2/Chunk_3 have size.X=33.2, size.Z>=40
+        if sz.X >= 18 and sz.X <= 42 and sz.Z >= 40 and math.abs(d.Position.X) < 5 then
+          bestHalf = math.clamp(math.min(sz.X * 0.5 - 3.0, 12.2), 10.5, 12.2)
+          Squad.arenaTrack = tr
+          Squad.arenaHalf = bestHalf
+          return bestHalf
+        end
+      end
+    end
+  end
+  return bestHalf
+end
+
+function Squad.getDPS()
+  local live, startSq, models, spreadHalf = Squad.getLive()
   local perSoldier = (type(LWServer.soldierDps) == "number" and LWServer.soldierDps > 0) and LWServer.soldierDps or 10
-  return live * perSoldier, live, perSoldier
+  local baseDps = live * perSoldier
+  local effDps = math.max(baseDps, Squad.liveDpsEst or 0)
+  return effDps, live, perSoldier, startSq, spreadHalf, models
 end
 
-local function getBarrelHP(obj)
+function Squad.fmtCompact(n)
+  if type(n) ~= "number" or n ~= n or math.abs(n) == math.huge then return "?" end
+  if n >= 1e6 then return string.format("%.1fM", n / 1e6) end
+  if n >= 1e3 then return string.format("%.1fK", n / 1e3) end
+  return string.format("%.0f", n)
+end
+
+function Squad.getBarrelHP(obj)
   if not obj then return nil, nil end
   local lb = obj:FindFirstChild("LabelBoard")
   local sg = lb and lb:FindFirstChild("LabelSG")
@@ -1272,12 +1350,36 @@ local function getBarrelHP(obj)
   return nil, nil
 end
 
-local function canBreakBarrel(hp, distForward, totalDPS, dodgeDist)
+function Squad.sampleBarrelDPS(obj, hp)
+  if not (obj and type(hp) == "number" and hp > 0) then return end
+  local now = os.clock()
+  local prev = Squad.barrelTrack[obj]
+  if prev then
+    local dt = now - prev.t
+    local dhp = prev.hp - hp
+    if dhp <= 0 then
+      -- Refresh timestamp while untouched so first shot isn't diluted by idle approach time
+      prev.hp, prev.t = hp, now
+    elseif dt >= 0.18 and dt <= 2.5 and dhp > 1 then
+      local instDps = dhp / dt
+      if instDps > 5 and instDps < 1e7 then
+        Squad.liveDpsEst = (Squad.liveDpsEst > 0) and (Squad.liveDpsEst * 0.65 + instDps * 0.35) or instDps
+      end
+      prev.hp, prev.t = hp, now
+    elseif dt > 2.5 then
+      prev.hp, prev.t = hp, now
+    end
+  else
+    Squad.barrelTrack[obj] = { hp = hp, t = now }
+  end
+end
+
+function Squad.canBreakBarrel(hp, distForward, totalDPS, dodgeDist)
   if type(hp) ~= "number" or hp <= 0 then return true, 0 end
   -- Data.GameConfig: SCALE=3, MOVER_SPEED=4 (12 studs/s), FOCUS_DISTANCE=20 (60 studs shoot range)
-  local effDist = math.min(distForward, 62)
+  local effDist = math.min(distForward, 64)
   local windowSec = math.max(0.1, (effDist - (dodgeDist or 18)) / 12)
-  local maxDmg = totalDPS * windowSec * 0.82
+  local maxDmg = totalDPS * windowSec * 0.85
   return hp <= maxDmg, maxDmg
 end
 
@@ -1297,9 +1399,11 @@ local function tickESP()
         local d = (pos - origin).Magnitude
         if d <= CFG.Zombie.espRange then
           seenModels[model] = true
+          local isBoss = string.find(string.lower(model.Name), "boss", 1, true) ~= nil or hum.MaxHealth >= 2500
           local shortName = string.gsub(model.Name, "^EnemyGroup_", "")
           shortName = string.gsub(shortName, "Enemy$", "")
-          table.insert(list, { model = model, part = part, d = d, kind = "zombie", label = shortName ~= "" and shortName or "Zombie", hp = hum.Health })
+          table.insert(list, { model = model, part = part, d = d, kind = isBoss and "boss" or "zombie",
+            label = isBoss and "BOSS" or (shortName ~= "" and shortName or "Zombie"), hp = hum.Health })
         else
           clearEsp(model)
         end
@@ -1336,8 +1440,11 @@ local function tickESP()
     if not seenModels[m] then clearEsp(m) end
   end
 
-  table.sort(list, function(a, b) return a.d < b.d end)
-  local espDps = getSquadDPS()
+  table.sort(list, function(a, b)
+    if (a.kind == "boss") ~= (b.kind == "boss") then return a.kind == "boss" end
+    return a.d < b.d
+  end)
+  local espDps = Squad.getDPS()
   for i, z in ipairs(list) do
     local e = espItems[z.model]
     if not e then
@@ -1362,11 +1469,14 @@ local function tickESP()
     e.bb.Adornee = z.part
     local col
     if z.kind == "barrel" then
-      local bhp, btxt = getBarrelHP(z.model)
-      local okBreak = canBreakBarrel(bhp, z.d, espDps, CFG.Autopilot.dodgeDist or 18)
+      local bhp, btxt = Squad.getBarrelHP(z.model)
+      local okBreak = Squad.canBreakBarrel(bhp, z.d, espDps, CFG.Autopilot.dodgeDist or 18)
       col = okBreak and Color3.fromRGB(120, 255, 140) or Color3.fromRGB(255, 120, 60)
       local tag = btxt and (" " .. btxt .. (okBreak and " [OK]" or " [SKIP]")) or ""
       e.label.Text = string.format("BARREL%s\n%.0f stud", tag, z.d)
+    elseif z.kind == "boss" then
+      col = Color3.fromRGB(255, 70, 210)
+      e.label.Text = string.format("BOSS\n%.0f stud", z.d)
     else
       col = (z.d <= 20) and Color3.fromRGB(255, 60, 60)
         or ((z.d <= 55) and Color3.fromRGB(255, 145, 50) or Color3.fromRGB(255, 230, 90))
@@ -1743,6 +1853,8 @@ local function apPlan()
   if not onTrack then
     AP.target, AP.reason = nil, "di lobby, menunggu masuk lintasan (Z > 0.5)"
     AP.commitTarget, AP.commitReason, AP.commitUntil = nil, nil, 0
+    Squad.liveDpsEst = 0
+    table.clear(Squad.barrelTrack)
     AP.threats, AP.autoKillActive = threats, CFG.Autopilot.autoKill and threats > 0
     setSteerDir(0)
     return
@@ -1750,6 +1862,7 @@ local function apPlan()
   AP.fwd, AP.right = fwd, right
   local myX = root.Position:Dot(right)
   AP.center = 0 -- Track center is always X=0 in CampaignWorld
+  AP.halfWidth = Squad.getArenaHalfWidth()
 
   local best, value = bestGateAhead(root, fwd, right)
   local gateTarget
@@ -1761,36 +1874,48 @@ local function apPlan()
   end
 
   local obs = {}
-  local bestBarrel, bestZombie
+  local bestBarrel, bestZombie, bestBoss
   local shootMode = CFG.Autopilot.combatMode ~= "dodge_only"
   local bMode = CFG.Autopilot.barrelMode or "smart"
   local dodgeDist = CFG.Autopilot.dodgeDist or 18
   local shootRange = CFG.Autopilot.shootRange or 115
-  local totalDPS, liveSq = getSquadDPS()
-  AP.liveSquad, AP.startSquad, AP.totalDPS = liveSq, getStartSquad(), totalDPS
+  local totalDPS, liveSq, _, startSq, spreadHalf = Squad.getDPS()
+  AP.liveSquad, AP.startSquad, AP.totalDPS = liveSq, startSq, totalDPS
   AP.skippedBarrel = nil
+  local dynMargin = math.max(CFG.Autopilot.dodgeMargin, math.min(spreadHalf * 0.45, 3.2))
 
-  -- 1. Scan obstacles & barrels: smart DPS/TTK check decides whether squad can actually break the barrel!
+  -- 1. Scan obstacles, LaneDividerWall (full projected forward span for Part or Model!), & barrels
   for obj in pairs(obstacles) do
     if obj.Parent then
+      local lname = string.lower(obj.Name)
+      local isDivider = string.find(lname, "lanedivider", 1, true) ~= nil
       local pos = modelCenter(obj)
       if pos and sane(pos) and pos.Y > -20 then
         local rel = pos - root.Position
         local f = rel:Dot(fwd)
-        if f > 0 and f <= shootRange and math.abs(rel.Y) < 25 then
+        if isDivider then
+          -- Verified from tree.txt: LaneDividerWall spans f ± projectedHalf(obj, fwd)
+          local fHalf = projectedHalf(obj, fwd)
+          if (f + fHalf) >= -2 and (f - fHalf) <= 32 then
+            table.insert(obs, { x = pos:Dot(right), half = math.max(0.8, projectedHalf(obj, right)) })
+          end
+        elseif f > 0 and f <= shootRange and math.abs(rel.Y) < 25 then
           local ox = pos:Dot(right)
-          local isBarrel = string.find(string.lower(obj.Name), "barrel", 1, true) ~= nil
+          local isBarrel = string.find(lname, "barrel", 1, true) ~= nil
           local wantsBarrel = false
-          if isBarrel and shootMode and bMode ~= "dodge" and f > dodgeDist and f <= 85 then
-            if bMode == "shoot" then
-              wantsBarrel = true
-            else
-              local bhp, btxt = getBarrelHP(obj)
-              local breakable = canBreakBarrel(bhp, f, totalDPS, dodgeDist)
-              if breakable then
+          if isBarrel then
+            local bhp, btxt = Squad.getBarrelHP(obj)
+            Squad.sampleBarrelDPS(obj, bhp)
+            if shootMode and bMode ~= "dodge" and f > dodgeDist and f <= 85 then
+              if bMode == "shoot" then
                 wantsBarrel = true
-              elseif not AP.skippedBarrel or f < AP.skippedBarrel.forward then
-                AP.skippedBarrel = { hp = btxt or tostring(bhp or "?"), forward = f }
+              else
+                local breakable = Squad.canBreakBarrel(bhp, f, totalDPS, dodgeDist)
+                if breakable then
+                  wantsBarrel = true
+                elseif not AP.skippedBarrel or f < AP.skippedBarrel.forward then
+                  AP.skippedBarrel = { hp = btxt or tostring(bhp or "?"), forward = f }
+                end
               end
             end
           end
@@ -1807,7 +1932,7 @@ local function apPlan()
     end
   end
 
-  -- 2. Scan active Zombies: align to shoot in shootRange, dodge sideways when < dodgeDist!
+  -- 2. Scan active Zombies & Bosses: align to shoot in shootRange, dodge sideways when < dodgeDist!
   for model, h in pairs(zombies) do
     if model.Parent and h.Parent and h.Health > 0 then
       local pos = modelCenter(model)
@@ -1816,11 +1941,16 @@ local function apPlan()
         local f = rel:Dot(fwd)
         if f > 0 and f <= shootRange and math.abs(rel.Y) < 25 then
           local zx = pos:Dot(right)
+          local isBoss = string.find(string.lower(model.Name), "boss", 1, true) ~= nil or h.MaxHealth >= 2500
           if f <= dodgeDist then
             -- Too close: dodge sideways (kiting) so squad doesn't collide!
-            table.insert(obs, { x = zx, half = math.min(4.0, projectedHalf(model, right)) })
+            table.insert(obs, { x = zx, half = math.min(4.2, projectedHalf(model, right)) })
           elseif shootMode then
-            if not bestZombie or f < bestZombie.forward then
+            if isBoss then
+              if not bestBoss or f < bestBoss.forward then
+                bestBoss = { x = zx, forward = f, kind = "boss" }
+              end
+            elseif not bestZombie or f < bestZombie.forward then
               bestZombie = { x = zx, forward = f, kind = "zombie" }
             end
           end
@@ -1829,15 +1959,20 @@ local function apPlan()
     end
   end
 
-  -- Human-like target priority:
-  -- 1) Pressing zombies (<= 34 studs) ALWAYS take priority so squad clears immediate threats first
-  -- 2) Breakable barrel within shooting range (<= 62 studs)
-  -- 3) Nearest zombie ahead, else farther breakable barrel
+  -- Human-like target priority (Smart DPS + Arena aware):
+  -- 1) Pressing Boss or Zombie wave (<= 36 studs) -> focus fire immediately to protect squad
+  -- 2) Breakable Barrel within shooting range (<= 64 studs) -> grab weapon/squad upgrade
+  -- 3) Boss ahead (<= 95 studs) -> melt Boss early
+  -- 4) Nearest Zombie ahead, else farther breakable Barrel
   local shootTarget
-  if bestZombie and bestZombie.forward <= 34 then
+  if bestBoss and bestBoss.forward <= 38 then
+    shootTarget = bestBoss
+  elseif bestZombie and bestZombie.forward <= 34 then
     shootTarget = bestZombie
-  elseif bestBarrel and bestBarrel.forward <= 62 then
+  elseif bestBarrel and bestBarrel.forward <= 64 then
     shootTarget = bestBarrel
+  elseif bestBoss and bestBoss.forward <= 95 then
+    shootTarget = bestBoss
   elseif bestZombie then
     shootTarget = bestZombie
   else
@@ -1860,21 +1995,24 @@ local function apPlan()
   end
 
   local target, reason = Logic.chooseLane({
-    center = AP.center, halfWidth = AP.halfWidth, step = CFG.Autopilot.laneStep, margin = CFG.Autopilot.dodgeMargin,
+    center = AP.center, halfWidth = AP.halfWidth, step = CFG.Autopilot.laneStep, margin = dynMargin,
     current = myX, gateTarget = gateTarget, shootTarget = shootTarget, obstacles = obs, coins = cs,
   })
+  if shootTarget and shootTarget.kind == "boss" and reason == "shoot_zombie" then
+    reason = "shoot_boss"
+  end
 
   -- Human-like target commitment (hysteresis): avoid robotic left/right twitching on non-emergency switches
   local nowT = os.clock()
   local isEmergency = (reason == "dodge" or reason == "blocked" or reason == "gate" or reason == "gate+dodge")
-    or (bestZombie and bestZombie.forward <= 24)
+    or (bestZombie and bestZombie.forward <= 24) or (bestBoss and bestBoss.forward <= 24)
   if isEmergency then
     AP.commitTarget, AP.commitReason, AP.commitUntil = nil, nil, 0
   elseif AP.commitTarget and nowT < (AP.commitUntil or 0) then
-    -- Check if committed lane is still clear of obstacles
+    -- Check if committed lane is still clear of obstacles (using dynMargin!)
     local stillClear = true
     for _, ob in ipairs(obs) do
-      if math.abs(AP.commitTarget - ob.x) < ob.half + CFG.Autopilot.dodgeMargin then
+      if math.abs(AP.commitTarget - ob.x) < ob.half + dynMargin then
         stillClear = false
         break
       end
@@ -1922,21 +2060,20 @@ end))
 
 local REASONS = {
   gate = "ke gerbang terbaik", ["gate+dodge"] = "ke gerbang, menghindar dulu",
-  shoot_zombie = "bidik & tembak zombie", shoot_barrel = "bidik & pecahkan barrel",
+  shoot_zombie = "bidik & tembak zombie", shoot_boss = "fokus tembak BOSS", shoot_barrel = "bidik & pecahkan barrel",
   dodge = "menghindari tabrakan", coin = "ambil koin", hold = "tetap di jalur", blocked = "semua jalur terhalang",
 }
 local function apStatus()
-  local dps, liveSq = getSquadDPS()
-  local startSq = getStartSquad()
+  local dps, liveSq, _, startSq = Squad.getDPS()
   local parts = { REASONS[AP.reason] or AP.reason }
-  if AP.targetDist and (AP.reason == "shoot_zombie" or AP.reason == "shoot_barrel") then
+  if AP.targetDist and (AP.reason == "shoot_zombie" or AP.reason == "shoot_boss" or AP.reason == "shoot_barrel") then
     parts[1] = parts[1] .. " (" .. AP.targetDist .. " stud)"
   end
   if AP.skippedBarrel then
     table.insert(parts, "skip barrel " .. tostring(AP.skippedBarrel.hp) .. " (DPS kurang)")
   end
   if AP.gateText then table.insert(parts, "gerbang " .. AP.gateText) end
-  table.insert(parts, string.format("Prajurit %d (Awal %d) · DPS %.0f · bahaya %d", liveSq, startSq, dps, AP.obsCount))
+  table.insert(parts, string.format("Prajurit %d (Awal %d) · DPS %s · ±%.1f st", liveSq, startSq, Squad.fmtCompact(dps), AP.halfWidth))
   return table.concat(parts, " · ")
 end
 
@@ -3631,13 +3768,13 @@ task.spawn(function()
   while hubAlive do
     if win.Visible then
       pcall(function()
-        local dps, liveSq = getSquadDPS()
-        local startSq = getStartSquad()
+        local dps, liveSq, _, startSq = Squad.getDPS()
         local _, _, sqRoot = getSquadRoot()
         local phase = (sqRoot and sane(sqRoot.Position) and sqRoot.Position.Z > 0.5)
           and ("Lari Z" .. tostring(math.floor(sqRoot.Position.Z + 0.5))) or "Lobby"
         local lv = LWServer.level or LocalPlayer:GetAttribute("CampaignLevel") or "?"
-        squadLbl.Text = string.format("Prajurit: %d (Awal %d) · DPS %.0f · Lv %s · %s", liveSq, startSq, dps, tostring(lv), phase)
+        squadLbl.Text = string.format("Prajurit: %d (Awal %d) · DPS %s · ±%.1f · Lv %s · %s",
+          liveSq, startSq, Squad.fmtCompact(dps), AP.halfWidth, tostring(lv), phase)
       end)
       for _, s in ipairs(statusFns) do
         local sf = s.label and s.label.Parent and s.label:FindFirstAncestorWhichIsA("ScrollingFrame")
