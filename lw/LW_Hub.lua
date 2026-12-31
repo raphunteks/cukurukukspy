@@ -91,6 +91,9 @@ local function syncLWProfile()
   return false, nil
 end
 
+local getSquadRoot -- forward-declared for live squad & ESP helpers
+local getLiveSquad -- forward-declared so CFG.Troops.get returns live in-run squad count
+
 local CFG = {
   Zombie = {
     container = campaignWorld,
@@ -123,8 +126,14 @@ local CFG = {
     forward = Vector3.new(0, 0, 1), -- Verified from dump: Lobby Z=-26.25 -> Start Z=+1.7 -> Track Z=+74.9..+199.3
   },
   Troops = {
-    -- Base 1 + bonusSoldiers from BuyUpgrade returnValues[3] (falls back to assumed=10 until synced)
-    get = function() return type(LWServer.bonusSoldiers) == "number" and (1 + LWServer.bonusSoldiers) or nil end,
+    -- Realtime in-run squad count (falls back to lobby start squad 1 + bonusSoldiers + permanentSoldier)
+    get = function()
+      if getLiveSquad then
+        local live = getLiveSquad()
+        if live and live > 0 then return live end
+      end
+      return type(LWServer.bonusSoldiers) == "number" and (1 + LWServer.bonusSoldiers + (LWServer.permanentSoldier and 1 or 0)) or nil
+    end,
     assumed = 10,
   },
   KillAura = {
@@ -185,7 +194,7 @@ local CFG = {
   Autopilot = {
     method = "cframe",          -- "cframe" = smooth sideways slide, "move" = Humanoid:Move sideways input
     combatMode = "shoot_dodge", -- "shoot_dodge" = TEMBAK & HINDARI | "dodge_only" = HINDARI SAJA
-    barrelMode = "shoot",       -- "shoot" = TEMBAK BARREL | "dodge" = HINDARI BARREL
+    barrelMode = "smart",       -- "smart" = PINTAR (cek DPS/HP) | "shoot" = TEMBAK BARREL | "dodge" = HINDARI BARREL
     shootRange = 115,           -- studs ahead to align & shoot zombies/barrels
     dodgeDist = 18,             -- studs ahead to switch from shooting to dodging sideways
     lookahead = 80,             -- studs scanned ahead for obstacles and coins
@@ -1201,8 +1210,6 @@ local function clearEsp(model)
 end
 local function clearAllEsp() for m in pairs(espItems) do clearEsp(m) end end
 
-local getSquadRoot -- forward-declared so tickESP can measure stud distance from Soldier_T1
-
 local function modelCenter(obj)
   if not obj then return nil end
   if obj:IsA("BasePart") then return obj.Position end
@@ -1210,6 +1217,68 @@ local function modelCenter(obj)
   if ok and cf and sane(cf.Position) then return cf.Position end
   local r = rootOf(obj)
   return r and r.Position or nil
+end
+
+-- Live squad & barrel DPS/TTK helpers (verified from Data.GameConfig & tree.txt)
+local function getStartSquad()
+  local bonus = type(LWServer.bonusSoldiers) == "number" and LWServer.bonusSoldiers or 0
+  local perm = LWServer.permanentSoldier and 1 or 0
+  return 1 + bonus + perm
+end
+
+getLiveSquad = function()
+  local cw = campaignWorld()
+  local total, models = 0, 0
+  if cw then
+    for _, ch in ipairs(cw:GetChildren()) do
+      if ch:IsA("Model") then
+        local tierStr = string.match(ch.Name, "^Soldier_T(%d+)")
+        local tierAttr = ch:GetAttribute("Tier")
+        if tierStr or (ch:GetAttribute("PlayerAvatar") == true) or type(tierAttr) == "number" then
+          local r = rootOf(ch)
+          if r and sane(r.Position) and r.Position.Y > -20 then
+            local tier = tonumber(tierAttr) or tonumber(tierStr) or 1
+            if tier < 1 then tier = 1 elseif tier > 6 then tier = 6 end
+            -- Data.GameConfig.SOLDIER_MERGE_BASE = 3 (T1=1, T2=3, T3=9, T4=27)
+            total += math.floor(3 ^ (tier - 1) + 0.5)
+            models += 1
+          end
+        end
+      end
+    end
+  end
+  local startSq = getStartSquad()
+  local sqRoot
+  if getSquadRoot then _, _, sqRoot = getSquadRoot() end
+  local onTrack = sqRoot and sane(sqRoot.Position) and sqRoot.Position.Z > 0.5
+  if not onTrack then return startSq, startSq, models end
+  return (total > 0 and total or startSq), startSq, models
+end
+
+local function getSquadDPS()
+  local live = getLiveSquad()
+  local perSoldier = (type(LWServer.soldierDps) == "number" and LWServer.soldierDps > 0) and LWServer.soldierDps or 10
+  return live * perSoldier, live, perSoldier
+end
+
+local function getBarrelHP(obj)
+  if not obj then return nil, nil end
+  local lb = obj:FindFirstChild("LabelBoard")
+  local sg = lb and lb:FindFirstChild("LabelSG")
+  local tl = (sg and sg:FindFirstChild("Text")) or obj:FindFirstChildWhichIsA("TextLabel", true)
+  if tl and tl:IsA("TextLabel") and tl.Text ~= "" then
+    return Logic.parseMoney(tl.Text), tl.Text
+  end
+  return nil, nil
+end
+
+local function canBreakBarrel(hp, distForward, totalDPS, dodgeDist)
+  if type(hp) ~= "number" or hp <= 0 then return true, 0 end
+  -- Data.GameConfig: SCALE=3, MOVER_SPEED=4 (12 studs/s), FOCUS_DISTANCE=20 (60 studs shoot range)
+  local effDist = math.min(distForward, 62)
+  local windowSec = math.max(0.1, (effDist - (dodgeDist or 18)) / 12)
+  local maxDmg = totalDPS * windowSec * 0.82
+  return hp <= maxDmg, maxDmg
 end
 
 local function tickESP()
@@ -1268,6 +1337,7 @@ local function tickESP()
   end
 
   table.sort(list, function(a, b) return a.d < b.d end)
+  local espDps = getSquadDPS()
   for i, z in ipairs(list) do
     local e = espItems[z.model]
     if not e then
@@ -1292,8 +1362,11 @@ local function tickESP()
     e.bb.Adornee = z.part
     local col
     if z.kind == "barrel" then
-      col = Color3.fromRGB(255, 200, 50)
-      e.label.Text = string.format("BARREL\n%.0f stud", z.d)
+      local bhp, btxt = getBarrelHP(z.model)
+      local okBreak = canBreakBarrel(bhp, z.d, espDps, CFG.Autopilot.dodgeDist or 18)
+      col = okBreak and Color3.fromRGB(120, 255, 140) or Color3.fromRGB(255, 120, 60)
+      local tag = btxt and (" " .. btxt .. (okBreak and " [OK]" or " [SKIP]")) or ""
+      e.label.Text = string.format("BARREL%s\n%.0f stud", tag, z.d)
     else
       col = (z.d <= 20) and Color3.fromRGB(255, 60, 60)
         or ((z.d <= 55) and Color3.fromRGB(255, 145, 50) or Color3.fromRGB(255, 230, 90))
@@ -1573,6 +1646,8 @@ local AP = {
   obsCount = 0, coinCount = 0, gateText = nil,
   everMoved = false, lastMovingAt = os.clock(), stopNotified = false,
   lastZ = nil, steerDir = 0,
+  commitUntil = 0, commitTarget = nil, commitReason = nil,
+  skippedBarrel = nil, liveSquad = 1, startSquad = 1, totalDPS = 10,
 }
 
 -- Native Last Warzone runner helpers: locate anchored Soldier_T1 (PlayerAvatar=true) & drive ReplicatedStorage.CampaignSteer
@@ -1667,6 +1742,7 @@ local function apPlan()
 
   if not onTrack then
     AP.target, AP.reason = nil, "di lobby, menunggu masuk lintasan (Z > 0.5)"
+    AP.commitTarget, AP.commitReason, AP.commitUntil = nil, nil, 0
     AP.threats, AP.autoKillActive = threats, CFG.Autopilot.autoKill and threats > 0
     setSteerDir(0)
     return
@@ -1687,11 +1763,14 @@ local function apPlan()
   local obs = {}
   local bestBarrel, bestZombie
   local shootMode = CFG.Autopilot.combatMode ~= "dodge_only"
-  local shootBarrel = shootMode and (CFG.Autopilot.barrelMode ~= "dodge")
+  local bMode = CFG.Autopilot.barrelMode or "smart"
   local dodgeDist = CFG.Autopilot.dodgeDist or 18
   local shootRange = CFG.Autopilot.shootRange or 115
+  local totalDPS, liveSq = getSquadDPS()
+  AP.liveSquad, AP.startSquad, AP.totalDPS = liveSq, getStartSquad(), totalDPS
+  AP.skippedBarrel = nil
 
-  -- 1. Scan obstacles & barrels: shoot barrels in range, dodge close barrels or LaneDividerWall
+  -- 1. Scan obstacles & barrels: smart DPS/TTK check decides whether squad can actually break the barrel!
   for obj in pairs(obstacles) do
     if obj.Parent then
       local pos = modelCenter(obj)
@@ -1701,11 +1780,26 @@ local function apPlan()
         if f > 0 and f <= shootRange and math.abs(rel.Y) < 25 then
           local ox = pos:Dot(right)
           local isBarrel = string.find(string.lower(obj.Name), "barrel", 1, true) ~= nil
-          if isBarrel and shootBarrel and f > dodgeDist and f <= 85 then
+          local wantsBarrel = false
+          if isBarrel and shootMode and bMode ~= "dodge" and f > dodgeDist and f <= 85 then
+            if bMode == "shoot" then
+              wantsBarrel = true
+            else
+              local bhp, btxt = getBarrelHP(obj)
+              local breakable = canBreakBarrel(bhp, f, totalDPS, dodgeDist)
+              if breakable then
+                wantsBarrel = true
+              elseif not AP.skippedBarrel or f < AP.skippedBarrel.forward then
+                AP.skippedBarrel = { hp = btxt or tostring(bhp or "?"), forward = f }
+              end
+            end
+          end
+          if wantsBarrel then
             if not bestBarrel or f < bestBarrel.forward then
               bestBarrel = { x = ox, forward = f, kind = "barrel" }
             end
-          elseif (isBarrel and f <= dodgeDist) or ((not State.Obstacle) and f <= CFG.Autopilot.lookahead) then
+          elseif (isBarrel and (f <= dodgeDist or ((bMode == "smart" or bMode == "dodge") and f <= CFG.Autopilot.lookahead)))
+            or ((not State.Obstacle) and f <= CFG.Autopilot.lookahead) then
             table.insert(obs, { x = ox, half = projectedHalf(obj, right) })
           end
         end
@@ -1735,9 +1829,14 @@ local function apPlan()
     end
   end
 
-  -- Priority for shooting target: Barrel within 60 studs > nearest Zombie ahead > farther Barrel
+  -- Human-like target priority:
+  -- 1) Pressing zombies (<= 34 studs) ALWAYS take priority so squad clears immediate threats first
+  -- 2) Breakable barrel within shooting range (<= 62 studs)
+  -- 3) Nearest zombie ahead, else farther breakable barrel
   local shootTarget
-  if bestBarrel and (not bestZombie or bestBarrel.forward <= 60 or bestBarrel.forward < bestZombie.forward) then
+  if bestZombie and bestZombie.forward <= 34 then
+    shootTarget = bestZombie
+  elseif bestBarrel and bestBarrel.forward <= 62 then
     shootTarget = bestBarrel
   elseif bestZombie then
     shootTarget = bestZombie
@@ -1764,6 +1863,34 @@ local function apPlan()
     center = AP.center, halfWidth = AP.halfWidth, step = CFG.Autopilot.laneStep, margin = CFG.Autopilot.dodgeMargin,
     current = myX, gateTarget = gateTarget, shootTarget = shootTarget, obstacles = obs, coins = cs,
   })
+
+  -- Human-like target commitment (hysteresis): avoid robotic left/right twitching on non-emergency switches
+  local nowT = os.clock()
+  local isEmergency = (reason == "dodge" or reason == "blocked" or reason == "gate" or reason == "gate+dodge")
+    or (bestZombie and bestZombie.forward <= 24)
+  if isEmergency then
+    AP.commitTarget, AP.commitReason, AP.commitUntil = nil, nil, 0
+  elseif AP.commitTarget and nowT < (AP.commitUntil or 0) then
+    -- Check if committed lane is still clear of obstacles
+    local stillClear = true
+    for _, ob in ipairs(obs) do
+      if math.abs(AP.commitTarget - ob.x) < ob.half + CFG.Autopilot.dodgeMargin then
+        stillClear = false
+        break
+      end
+    end
+    if stillClear then
+      target, reason = AP.commitTarget, AP.commitReason or reason
+    else
+      AP.commitTarget, AP.commitReason, AP.commitUntil = target, reason, nowT + 0.24 + math.random() * 0.12
+    end
+  else
+    if not AP.commitTarget or math.abs(target - AP.commitTarget) > 1.2 or reason ~= AP.commitReason then
+      AP.commitTarget, AP.commitReason = target, reason
+      AP.commitUntil = nowT + 0.24 + math.random() * 0.12
+    end
+  end
+
   AP.target, AP.reason = target, reason
   AP.obsCount, AP.coinCount = #obs, #cs
   if AuraOpts.focusObstacle then threats += #obs end
@@ -1771,20 +1898,20 @@ local function apPlan()
   AP.autoKillActive = CFG.Autopilot.autoKill and threats > 0
 end
 
--- Native CampaignSteer steering loop (MoveLeft/MoveRight InputAction — zero mouse/touch hijack!)
+-- Native CampaignSteer steering loop (MoveLeft/MoveRight InputAction — smooth human deadzone!)
 track(RunService.Heartbeat:Connect(function()
   if not (State.Autopilot and AP.target and AP.right) then
     setSteerDir(0)
     return
   end
   local _, _, root = getSquadRoot()
-  if not root or root.Position.Z <= 0.5 then
+  if not root or not sane(root.Position) or root.Position.Z <= 0.5 then
     setSteerDir(0)
     return
   end
   local myRight = root.Position:Dot(AP.right)
   local dRight = AP.target - myRight
-  if math.abs(dRight) <= 0.65 then
+  if math.abs(dRight) <= 0.85 then
     setSteerDir(0)
   elseif dRight > 0 then
     setSteerDir(1) -- MoveRight
@@ -1799,12 +1926,17 @@ local REASONS = {
   dodge = "menghindari tabrakan", coin = "ambil koin", hold = "tetap di jalur", blocked = "semua jalur terhalang",
 }
 local function apStatus()
+  local dps, liveSq = getSquadDPS()
+  local startSq = getStartSquad()
   local parts = { REASONS[AP.reason] or AP.reason }
   if AP.targetDist and (AP.reason == "shoot_zombie" or AP.reason == "shoot_barrel") then
     parts[1] = parts[1] .. " (" .. AP.targetDist .. " stud)"
   end
+  if AP.skippedBarrel then
+    table.insert(parts, "skip barrel " .. tostring(AP.skippedBarrel.hp) .. " (DPS kurang)")
+  end
   if AP.gateText then table.insert(parts, "gerbang " .. AP.gateText) end
-  table.insert(parts, string.format("bahaya %d · koin %d · ±%.1f stud", AP.obsCount, AP.coinCount, AP.halfWidth))
+  table.insert(parts, string.format("Prajurit %d (Awal %d) · DPS %.0f · bahaya %d", liveSq, startSq, dps, AP.obsCount))
   return table.concat(parts, " · ")
 end
 
@@ -2633,16 +2765,28 @@ end
 local minBtn = headerButton("–", T.card, 92)
 local closeBtn = headerButton("×", T.red, 50)
 
+-- live squad & DPS telemetry strip (visible across all tabs — Awal & Saat Ini realtime)
+local squadBar = new("Frame", {
+  Size = UDim2.new(1, 0, 0, 24), Position = UDim2.fromOffset(0, 44),
+  BackgroundColor3 = T.card, BorderSizePixel = 0, Parent = body,
+})
+new("Frame", { Size = UDim2.new(1, 0, 0, 2), Position = UDim2.new(0, 0, 1, -2), BackgroundColor3 = T.ink, BorderSizePixel = 0, Parent = squadBar })
+local squadLbl = new("TextLabel", {
+  Size = UDim2.new(1, -16, 1, -2), Position = UDim2.fromOffset(8, 0), BackgroundTransparency = 1,
+  Font = FONT_BOLD, TextSize = 11, TextColor3 = T.ink, TextXAlignment = Enum.TextXAlignment.Left,
+  TextTruncate = Enum.TextTruncate.AtEnd, Text = "Prajurit: 1 (Awal 1) · DPS 10 · Lobby", Parent = squadBar,
+})
+
 -- tab bar
 local tabBar = new("ScrollingFrame", {
-  Size = UDim2.new(1, -16, 0, 40), Position = UDim2.fromOffset(8, 52), BackgroundTransparency = 1,
+  Size = UDim2.new(1, -16, 0, 40), Position = UDim2.fromOffset(8, 74), BackgroundTransparency = 1,
   BorderSizePixel = 0, ScrollBarThickness = 0, ScrollingDirection = Enum.ScrollingDirection.X,
   AutomaticCanvasSize = Enum.AutomaticSize.X, CanvasSize = UDim2.new(), Parent = body,
 })
 new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
   SortOrder = Enum.SortOrder.LayoutOrder, Parent = tabBar })
 
-local pageHolder = new("Frame", { Size = UDim2.new(1, -16, 1, -128), Position = UDim2.fromOffset(8, 98),
+local pageHolder = new("Frame", { Size = UDim2.new(1, -16, 1, -150), Position = UDim2.fromOffset(8, 120),
   BackgroundTransparency = 1, Parent = body })
 
 -- toast bar at the bottom
@@ -2853,8 +2997,13 @@ local pInfo = makePage("Info", T.off)
 addToggle(pFarm, "Autopilot", "Autopilot pintar (Tembak & Hindari)", apStatus, function(on) if not on then AP.target = nil setSteerDir(0) end end)
 addOption(pFarm, "Mode tempur", function() return CFG.Autopilot.combatMode == "dodge_only" and "HINDARI SAJA" or "TEMBAK & HINDARI" end,
   function() CFG.Autopilot.combatMode = (CFG.Autopilot.combatMode == "dodge_only") and "shoot_dodge" or "dodge_only" end)
-addOption(pFarm, "Mode barrel", function() return CFG.Autopilot.barrelMode == "dodge" and "HINDARI BARREL" or "TEMBAK BARREL" end,
-  function() CFG.Autopilot.barrelMode = (CFG.Autopilot.barrelMode == "dodge") and "shoot" or "dodge" end)
+addOption(pFarm, "Mode barrel", function()
+  local m = CFG.Autopilot.barrelMode
+  return m == "dodge" and "HINDARI BARREL" or (m == "shoot" and "TEMBAK BARREL" or "PINTAR (DPS)")
+end, function()
+  local m = CFG.Autopilot.barrelMode
+  CFG.Autopilot.barrelMode = (m == "smart") and "shoot" or ((m == "shoot") and "dodge" or "smart")
+end)
 addToggle(pFarm, "AutoStage", "Auto mulai / lanjut / ulang stage", stageStatus)
 addOption(pFarm, "Setelah stage", function() return CFG.Stage.mode == "ulang" and "ULANG DULU" or "LANJUT DULU" end,
   function() CFG.Stage.mode = (CFG.Stage.mode == "ulang") and "lanjut" or "ulang" end)
@@ -3481,8 +3630,18 @@ end)
 task.spawn(function()
   while hubAlive do
     if win.Visible then
+      pcall(function()
+        local dps, liveSq = getSquadDPS()
+        local startSq = getStartSquad()
+        local _, _, sqRoot = getSquadRoot()
+        local phase = (sqRoot and sane(sqRoot.Position) and sqRoot.Position.Z > 0.5)
+          and ("Lari Z" .. tostring(math.floor(sqRoot.Position.Z + 0.5))) or "Lobby"
+        local lv = LWServer.level or LocalPlayer:GetAttribute("CampaignLevel") or "?"
+        squadLbl.Text = string.format("Prajurit: %d (Awal %d) · DPS %.0f · Lv %s · %s", liveSq, startSq, dps, tostring(lv), phase)
+      end)
       for _, s in ipairs(statusFns) do
-        if s.label:FindFirstAncestorWhichIsA("ScrollingFrame").Visible then
+        local sf = s.label and s.label.Parent and s.label:FindFirstAncestorWhichIsA("ScrollingFrame")
+        if (not sf) or sf.Visible then
           local ok, text = pcall(s.fn)
           s.label.Text = ok and text or ("status error: " .. tostring(text))
         end
