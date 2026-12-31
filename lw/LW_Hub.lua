@@ -18,6 +18,14 @@
   Each is resolved once with a 3 s timeout (and retried after 15 s if it was missing).
 ]]
 
+-- Live server snapshot populated automatically from verified BuyUpgrade returnValues[3]
+local LWServer = {}
+local function buyUpgradeRemote()
+  local rs = game:GetService("ReplicatedStorage")
+  local rem = rs:FindFirstChild("Remotes") or rs:WaitForChild("Remotes", 3)
+  return rem and (rem:FindFirstChild("BuyUpgrade") or rem:WaitForChild("BuyUpgrade", 3)) or nil
+end
+
 local CFG = {
   Zombie = {
     container = nil,            -- function → folder holding zombies. nil = whole Workspace
@@ -33,14 +41,16 @@ local CFG = {
     allowTeleport = false,
   },
   Coins = {
-    get = nil,                  -- function → number: current coin balance (leaderstats value or GUI text)
+    -- Verified from BuyUpgrade returnValues[3].coins (updated automatically on every upgrade call)
+    get = function() return LWServer.coins end,
   },
   Gate = {
     container = nil, aheadMax = 140, groupDepth = 10, approach = 45,
     forward = nil,              -- Vector3 of the track direction; nil = derive from movement/look
   },
   Troops = {
-    get = nil,                  -- function → number: current army size
+    -- Base 1 + bonusSoldiers from BuyUpgrade returnValues[3] (falls back to assumed=10 until synced)
+    get = function() return type(LWServer.bonusSoldiers) == "number" and (1 + LWServer.bonusSoldiers) or nil end,
     assumed = 10,
   },
   KillAura = {
@@ -58,12 +68,12 @@ local CFG = {
     interval = 1.0,
     mode = "smart",             -- "smart" = best stat gain per coin, "rotate" = take turns
     items = {
-      -- remote (+ args) OR button. cost: function → number, or costLabel: function → TextLabel/TextButton
-      -- whose text holds the price ("1.5K", "$250", "10.000"). weight = stat gain per level relative to
-      -- the others (1 = default). maxLevel/level optional: function → number.
-      { label = "Damage",     remote = nil, args = nil, button = nil, cost = nil, costLabel = nil, weight = 1 },
-      { label = "Laju/Speed", remote = nil, args = nil, button = nil, cost = nil, costLabel = nil, weight = 1 },
-      { label = "Fire rate",  remote = nil, args = nil, button = nil, cost = nil, costLabel = nil, weight = 1 },
+      -- Verified on live Last Warzone build via SimpleSpy (ReplicatedStorage.Remotes.BuyUpgrade)
+      { label = "Damage",    remote = buyUpgradeRemote, args = { "Damage", 0 },   button = nil, cost = function() return LWServer.damageCost end,   level = function() return LWServer.damageLevel end,   costLabel = nil, weight = 1.0 },
+      { label = "Fire Rate", remote = buyUpgradeRemote, args = { "FireRate", 0 }, button = nil, cost = function() return LWServer.fireRateCost end, level = function() return LWServer.fireRateLevel end, costLabel = nil, weight = 1.0 },
+      { label = "Revenue",   remote = buyUpgradeRemote, args = { "Revenue", 0 },  button = nil, cost = function() return LWServer.revenueCost end,  level = function() return LWServer.revenueLevel end,  costLabel = nil, weight = 0.8 },
+      -- Prajurit (Soldier) arg belum tertangkap di SimpleSpy -> tetap LOCKED sampai terverifikasi
+      { label = "Prajurit (LOCKED)", remote = nil, args = nil, button = nil, cost = nil, costLabel = nil, weight = 1.0 },
     },
   },
   Obstacle = {
@@ -93,7 +103,7 @@ local CFG = {
     mode = "sepi",              -- "sepi" (fewest players), "ping" (lowest listed ping), "acak" (random non-full)
     lagPing = 350,              -- ms: above this counts as lag
     lagSeconds = 10,            -- lag must last this long before auto hop
-    reexecUrl = nil,            -- raw URL of this script: re-runs it after the hop via queue_on_teleport
+    reexecUrl = "https://raw.githubusercontent.com/raphunteks/cukurukukspy/main/lw/LW_Hub.lua",
   },
   Autopilot = {
     method = "cframe",          -- "cframe" = smooth sideways slide, "move" = Humanoid:Move sideways input
@@ -952,12 +962,34 @@ end
 local function buyItem(item)
   if item.remote then
     local r = resolve(item.remote)
-    if not r then report("Upgrade:" .. item.label, "remote not found") return false end
-    fireRemote(r, item.args)
+    if not r then
+      lastUpgradeInfo = item.label .. ": remote tidak ketemu"
+      report("Upgrade:" .. item.label, "remote not found")
+      return false
+    end
+    local args = item.args or {}
+    if r:IsA("RemoteFunction") then
+      local callOk, resOk, msg, data = pcall(r.InvokeServer, r, table.unpack(args))
+      if not callOk then
+        lastUpgradeInfo = item.label .. " error: " .. tostring(resOk)
+        report("Upgrade:" .. item.label, resOk)
+        return false
+      end
+      if type(data) == "table" then
+        for k, v in pairs(data) do LWServer[k] = v end
+      end
+      if resOk ~= true then
+        lastUpgradeInfo = string.format("%s ditolak: %s", item.label, tostring(msg or "koin kurang"))
+        return false
+      end
+      return true
+    end
+    fireRemote(r, args)
     return true
   elseif item.button then
     local b = resolve(item.button)
-    return b and fireButton(b) or false
+    if not b then lastUpgradeInfo = item.label .. ": tombol tidak ketemu" return false end
+    return fireButton(b)
   end
   return false
 end
@@ -977,15 +1009,31 @@ local function tickUpgrade()
     if best then
       if buyItem(best.src) then
         Stats.upgrades += 1
+        lastUpgradeInfo = string.format("beli %s (harga %s, skor %.4f)", best.label, tostring(best.cost), score)
         notify("upgrade", "Upgrade dibeli", string.format("**%s** · harga %s · skor %.4f", best.label, tostring(best.cost), score), "good")
       end
-      lastUpgradeInfo = string.format("beli %s (harga %s, skor %.4f)", best.label, tostring(best.cost), score)
       return
     end
-    local anyCost = false
-    for _, v in ipairs(view) do if v.cost then anyCost = true end end
+    local anyCost, cheapest = false, nil
+    for _, v in ipairs(view) do
+      if v.cost then
+        anyCost = true
+        if not cheapest or v.cost < cheapest.cost then cheapest = v end
+      end
+    end
     if anyCost then
-      lastUpgradeInfo = "nunggu koin cukup" .. (balance and (" (saldo " .. balance .. ")") or "")
+      -- Refresh saldo/harga live tiap 6 detik lewat probe item termurah agar tidak deadlock saat koin baru masuk!
+      local now = os.clock()
+      if cheapest and now - (LWServer._lastProbe or 0) >= 6 then
+        LWServer._lastProbe = now
+        if buyItem(cheapest.src) then
+          Stats.upgrades += 1
+          lastUpgradeInfo = string.format("beli %s (harga %s)", cheapest.label, tostring(cheapest.cost))
+          notify("upgrade", "Upgrade dibeli", string.format("**%s** · harga %s", cheapest.label, tostring(cheapest.cost)), "good")
+          return
+        end
+      end
+      lastUpgradeInfo = "nunggu koin cukup" .. (LWServer.coins and (" (saldo " .. tostring(LWServer.coins) .. ")") or "")
       return
     end
     lastUpgradeInfo = "harga tidak terbaca → giliran"
@@ -993,9 +1041,9 @@ local function tickUpgrade()
   rotateIndex = rotateIndex % #view + 1
   if buyItem(view[rotateIndex].src) then
     Stats.upgrades += 1
+    if CFG.Upgrade.mode ~= "smart" then lastUpgradeInfo = "giliran: " .. view[rotateIndex].label end
     notify("upgrade", "Upgrade dibeli", "**" .. view[rotateIndex].label .. "** (mode giliran)", "good")
   end
-  if CFG.Upgrade.mode ~= "smart" then lastUpgradeInfo = "giliran: " .. view[rotateIndex].label end
 end
 
 local function upgradeStatus()
@@ -2532,6 +2580,45 @@ addOption(pFight, "Mode tembus", function() return CFG.Obstacle.passMode == "gho
 addToggle(pUp, "Upgrade", "Auto upgrade pintar", upgradeStatus)
 addOption(pUp, "Mode upgrade", function() return CFG.Upgrade.mode == "smart" and "PINTAR" or "GILIRAN" end,
   function() CFG.Upgrade.mode = (CFG.Upgrade.mode == "smart") and "rotate" or "smart" end)
+addButtons(pUp, {
+  { text = "+DMG", color = T.pink, fn = function()
+    local ok = buyItem(CFG.Upgrade.items[1])
+    return ok and ("DMG Lv" .. tostring(LWServer.damageLevel or "?") .. " · Koin " .. tostring(LWServer.coins or "?")) or lastUpgradeInfo
+  end },
+  { text = "+RATE", color = T.yellow, fn = function()
+    local ok = buyItem(CFG.Upgrade.items[2])
+    return ok and ("RATE Lv" .. tostring(LWServer.fireRateLevel or "?") .. " · Koin " .. tostring(LWServer.coins or "?")) or lastUpgradeInfo
+  end },
+  { text = "+REV", color = T.green, fn = function()
+    local ok = buyItem(CFG.Upgrade.items[3])
+    return ok and ("REV Lv" .. tostring(LWServer.revenueLevel or "?") .. " · Koin " .. tostring(LWServer.coins or "?")) or lastUpgradeInfo
+  end },
+})
+do
+  local _, liveCard = brutalBox(pUp, UDim2.new(1, 0, 0, 66), T.card, 3, rowOrder(pUp))
+  local liveLbl = new("TextLabel", {
+    Size = UDim2.new(1, -16, 1, -8), Position = UDim2.fromOffset(8, 4), BackgroundTransparency = 1,
+    Font = FONT, TextSize = 11, TextColor3 = T.ink, TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true,
+    Text = "Stat server: tap +DMG / +RATE / +REV untuk sinkron live.", Parent = liveCard,
+  })
+  table.insert(statusFns, { label = liveLbl, fn = function()
+    if LWServer.coins == nil then
+      return "Stat server belum sinkron — tap +DMG / +RATE / +REV sekali (atau aktifkan Auto Upgrade)."
+    end
+    local chestTxt = "—"
+    if type(LWServer.chestReadyAt) == "number" and LWServer.chestReadyAt > 0 then
+      local rem = LWServer.chestReadyAt - os.time()
+      chestTxt = rem <= 0 and "SIAP KLAIM!" or fmtDuration(rem)
+    end
+    return string.format("Koin %s · Gem %s · %s (DPS %.1f · +%s/kill)\nLv %s/%s (Best %s) · Prajurit+%s · Chest: %s\nCost: DMG %s | RATE %s | REV %s",
+      tostring(LWServer.coins), tostring(LWServer.diamonds or 0), tostring(LWServer.weaponName or "?"),
+      tonumber(LWServer.soldierDps) or 0, tostring(LWServer.coinsPerKill or "?"),
+      tostring(LWServer.level or "?"), tostring(LWServer.maxLevel or "?"), tostring(LWServer.personalBest or "?"),
+      tostring(LWServer.bonusSoldiers or 0), chestTxt,
+      tostring(LWServer.damageCost or "?"), tostring(LWServer.fireRateCost or "?"), tostring(LWServer.revenueCost or "?"))
+  end })
+end
 addToggle(pUp, "Claim", "Auto klaim hadiah", claimStatus)
 addButtons(pUp, { { text = "REDEEM KODE", color = T.green, fn = redeemCodes } })
 
