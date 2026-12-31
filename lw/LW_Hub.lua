@@ -45,8 +45,25 @@ local function readHudMoney(nodeName)
   end
   return nil
 end
+local function setHudMoney(nodeName, num)
+  if type(num) ~= "number" then return end
+  local lp = game:GetService("Players").LocalPlayer
+  local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
+  local hud = pg and pg:FindFirstChild("CampaignHUD")
+  local wal = hud and hud:FindFirstChild("Wallet")
+  local box = wal and wal:FindFirstChild(nodeName)
+  local lbl = box and box:FindFirstChild("Value")
+  if lbl and lbl:IsA("TextLabel") then
+    local txt
+    if num >= 1e9 then txt = string.format("%.1fB", num / 1e9)
+    elseif num >= 1e6 then txt = string.format("%.1fM", num / 1e6)
+    elseif num >= 1e3 then txt = string.format("%.1fK", num / 1e3)
+    else txt = tostring(math.floor(num)) end
+    pcall(function() lbl.Text = txt end)
+  end
+end
 local function syncLWProfile()
-  -- 1. Primary: verified ReplicatedStorage.Remotes.GetState (exact integer coins, costs, levels, chestReadyAt)
+  -- 1. Primary: verified ReplicatedStorage.Remotes.GetState (authoritative integer coins, costs, levels, chestReadyAt)
   local okG, state = pcall(function()
     local r = getLWRemote("GetState")
     return r and r:IsA("RemoteFunction") and r:InvokeServer() or nil
@@ -54,6 +71,8 @@ local function syncLWProfile()
   if okG and type(state) == "table" and type(state.coins) == "number" then
     for k, v in pairs(state) do LWServer[k] = v end
     LWServer._lastSync = os.clock()
+    setHudMoney("Coins", LWServer.coins)
+    if type(LWServer.diamonds) == "number" then setHudMoney("Diamonds", LWServer.diamonds) end
     return true, LWServer
   end
   -- 2. Fallback: ReplicatedFirst.ProfileBootstrap.requestProfile
@@ -86,18 +105,17 @@ local CFG = {
     allowTeleport = false,
   },
   Coins = {
-    -- Realtime HUD Wallet.Coins.Value (0ms) + exact Remotes.GetState sync
+    -- Authoritative server coins from Remotes.GetState / BuyUpgrade (never overwritten by stale HUD text!)
     get = function()
       local hudTxt = readHudMoney("Coins")
       local hudVal = hudTxt and Logic.parseMoney(hudTxt) or nil
-      if hudVal and (LWServer.coins == nil or math.abs(hudVal - LWServer.coins) > math.max(50, hudVal * 0.08)) then
+      if hudVal and LWServer.coins ~= nil and math.abs(hudVal - LWServer.coins) > math.max(50, hudVal * 0.08) then
         if os.clock() - (LWServer._lastSync or 0) >= 3 then
           LWServer._lastSync = os.clock()
           task.spawn(syncLWProfile)
         end
-        return hudVal
       end
-      return LWServer.coins or hudVal
+      return LWServer.coins ~= nil and LWServer.coins or hudVal
     end,
   },
   Gate = {
@@ -124,10 +142,10 @@ local CFG = {
     interval = 1.0,
     mode = "smart",             -- "smart" = best stat gain per coin, "rotate" = take turns
     items = {
-      -- 3 Coin upgrades verified on live Last Warzone (BonusSoldier costs Gems, kept as manual +PRAJURIT button!)
-      { label = "Damage",    remote = buyUpgradeRemote, args = { "Damage", 0 },   button = nil, cost = function() return LWServer.damageCost end,   level = function() return LWServer.damageLevel end,   costLabel = nil, weight = 1.0 },
-      { label = "Fire Rate", remote = buyUpgradeRemote, args = { "FireRate", 0 }, button = nil, cost = function() return LWServer.fireRateCost end, level = function() return LWServer.fireRateLevel end, costLabel = nil, weight = 1.0 },
-      { label = "Revenue",   remote = buyUpgradeRemote, args = { "Revenue", 0 },  button = nil, cost = function() return LWServer.revenueCost end,  level = function() return LWServer.revenueLevel end,  costLabel = nil, weight = 0.8 },
+      -- 3 Coin upgrades verified on live Last Warzone (maxLevel from Data.GameConfig: 50 / 50 / 500)
+      { label = "Damage",    remote = buyUpgradeRemote, args = { "Damage", 0 },   button = nil, cost = function() return LWServer.damageCost end,   level = function() return LWServer.damageLevel end,   maxLevel = function() return 50 end,  costLabel = nil, weight = 1.0 },
+      { label = "Fire Rate", remote = buyUpgradeRemote, args = { "FireRate", 0 }, button = nil, cost = function() return LWServer.fireRateCost end, level = function() return LWServer.fireRateLevel end, maxLevel = function() return 50 end,  costLabel = nil, weight = 1.0 },
+      { label = "Revenue",   remote = buyUpgradeRemote, args = { "Revenue", 0 },  button = nil, cost = function() return LWServer.revenueCost end,  level = function() return LWServer.revenueLevel end,  maxLevel = function() return 500 end, costLabel = nil, weight = 0.8 },
     },
   },
   Obstacle = {
@@ -165,7 +183,7 @@ local CFG = {
     lookahead = 80,             -- studs scanned ahead for obstacles and coins
     dodgeMargin = 2.5,          -- extra clearance beside an obstacle
     laneStep = 2,               -- sideways sampling resolution (studs)
-    halfWidth = 14,             -- Verified from dump: LobbyStart.Base.Size.X=29.6 (~±14 studs)
+    halfWidth = 10.5,           -- Verified from Data.GameConfig: PLAYER_MAX_RANGE(3.5) * SCALE(3) = 10.5 studs
     maxSpeed = 30,              -- sideways studs per second
     coinAhead = 50,
     autoKill = true,            -- run kill aura automatically while targets are in range
@@ -1053,6 +1071,8 @@ local function buyItem(item)
       end
       if type(data) == "table" then
         for k, v in pairs(data) do LWServer[k] = v end
+        if type(LWServer.coins) == "number" then setHudMoney("Coins", LWServer.coins) end
+        if type(LWServer.diamonds) == "number" then setHudMoney("Diamonds", LWServer.diamonds) end
       end
       if resOk ~= true then
         lastUpgradeInfo = string.format("%s ditolak: %s", item.label, tostring(msg or "koin kurang"))
@@ -1118,7 +1138,11 @@ local function tickUpgrade()
           end
         end
       end
-      lastUpgradeInfo = "nunggu koin cukup (koin " .. tostring(readNumber(CFG.Coins.get) or LWServer.coins or "?") .. ")"
+      local minCost
+      for _, v in ipairs(view) do
+        if not v.maxed and type(v.cost) == "number" and (not minCost or v.cost < minCost) then minCost = v.cost end
+      end
+      lastUpgradeInfo = string.format("nunggu koin (%s / min %s)", tostring(LWServer.coins or "?"), tostring(minCost or "?"))
       return
     end
     -- Belum sinkron harga: sync dulu via GetState, JANGAN spam rotate buta tiap 1 detik!
@@ -1141,11 +1165,9 @@ local function upgradeStatus()
   local ok, missing = {}, {}
   for _, item in ipairs(CFG.Upgrade.items) do table.insert(itemReady(item) and ok or missing, item.label) end
   if #ok == 0 then return "LOCKED: isi remote+args atau button per item dari spy" end
-  local bal = readNumber(CFG.Coins.get)
-  local hudTxt = readHudMoney("Coins")
-  local koinTxt = hudTxt or (bal and tostring(bal) or "?")
+  local bal = LWServer.coins ~= nil and LWServer.coins or readNumber(CFG.Coins.get)
   return string.format("mode %s · %s · koin %s%s", CFG.Upgrade.mode, lastUpgradeInfo,
-    koinTxt, #missing > 0 and (" · belum: " .. table.concat(missing, ",")) or "")
+    bal ~= nil and tostring(bal) or "?", #missing > 0 and (" · belum: " .. table.concat(missing, ",")) or "")
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -1522,11 +1544,11 @@ end
 
 local function isSquadRunning(root, hum, fwd)
   if not root or not sane(root.Position) then return false end
-  -- Lobby is at Z=-26.25, LobbyStart.Base at Z=+1.7; Z > 2.5 means squad is actively on the run track!
+  -- Verified from Shared.LobbyBounds: spawn=-26.25, railStop=-1.5, line=0, gate=15.9
   local z = root.Position.Z
   local dz = AP.lastZ and (z - AP.lastZ) or 0
   AP.lastZ = z
-  if z > 2.5 then return true end
+  if z > 0.5 then return true end
   if math.abs(dz) > 0.05 and dz > 0 then return true end
   if root.AssemblyLinearVelocity:Dot(fwd) > 3 then return true end
   if hum and hum.MoveDirection.Magnitude > 0.1 then return true end
@@ -1638,7 +1660,7 @@ track(RunService.Heartbeat:Connect(function()
     return
   end
   local _, _, root = getSquadRoot()
-  if not root or root.Position.Z <= 2.5 then
+  if not root or root.Position.Z <= 0.5 then
     setSteerDir(0)
     return
   end
