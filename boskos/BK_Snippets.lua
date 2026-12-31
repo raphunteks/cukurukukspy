@@ -118,7 +118,12 @@ local function safeJson(val)
   return ok and enc or "{}"
 end
 
-local DATA_WORDS = { "data", "config", "item", "room", "kamar", "kos", "kost", "upgrade", "shop", "toko", "furni", "perabot", "quest", "misi", "reward", "hadiah", "staff", "npc", "tenant", "penyewa", "price", "harga", "level", "rebirth" }
+local DATA_WORDS = {
+  "data", "config", "item", "room", "kamar", "kos", "kost", "upgrade", "shop", "toko",
+  "furni", "perabot", "quest", "misi", "reward", "hadiah", "staff", "npc", "tenant",
+  "penyewa", "price", "harga", "level", "rebirth", "remote", "balance", "check",
+  "applicant", "pass", "communit", "facilit", "court", "vehicle", "rule", "guide",
+}
 local function isDataModule(name)
   local lo = string.lower(name)
   for _, w in ipairs(DATA_WORDS) do
@@ -157,6 +162,43 @@ function BK.collectProfile()
   end
   local okA, attrs = pcall(LocalPlayer.GetAttributes, LocalPlayer)
   if okA and type(attrs) == "table" then prof.attributes = attrs end
+
+  -- Snapshot live Plot Lots (JSON Info) & People counts + JuraganKost GUI buttons
+  prof.plotLots = {}
+  prof.juraganGui = {}
+  local plotName = prof.attributes and prof.attributes.Plot
+  if type(plotName) == "string" then
+    local plotsF = workspace:FindFirstChild("Plots")
+    local myPlot = plotsF and plotsF:FindFirstChild(plotName)
+    local lotsF = myPlot and myPlot:FindFirstChild("Lots")
+    if lotsF then
+      for _, lot in ipairs(lotsF:GetChildren()) do
+        local infoRaw = lot:GetAttribute("Info")
+        if type(infoRaw) == "string" then
+          local okJ, dec = pcall(function() return HS:JSONDecode(infoRaw) end)
+          prof.plotLots[lot.Name] = (okJ and dec) or infoRaw
+        end
+      end
+    end
+  end
+  local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+  local jk = pg and pg:FindFirstChild("JuraganKost")
+  if jk then
+    local okG, gDesc = pcall(jk.GetDescendants, jk)
+    if okG and type(gDesc) == "table" then
+      for _, g in ipairs(gDesc) do
+        if g:IsA("GuiButton") or g:IsA("ScreenGui") then
+          local txt = ""
+          if g:IsA("TextButton") then
+            local okT, t = pcall(function() return g.Text end)
+            if okT and type(t) == "string" then txt = t end
+          end
+          table.insert(prof.juraganGui, { class = g.ClassName, path = pathOf(g), text = txt, visible = g.Visible })
+          if #prof.juraganGui >= 120 then break end
+        end
+      end
+    end
+  end
   BK.profile = prof
   return prof
 end
