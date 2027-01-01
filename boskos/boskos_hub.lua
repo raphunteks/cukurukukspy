@@ -1,13 +1,13 @@
 --==========================================================
---  boskos_hub.lua (v2.8 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v2.9 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + liveState + Client.Main Protocol Verified):
---    + ANTI-STUCK MOBILE JOYSTICK (VIM SAFE GUARD): VIM hanya aktif saat layar modal terbuka, selalu lepas ke pojok netral kanan-atas & otomatis pulihkan TouchControls/PlayerModule!
+--    + AUTO PINDAI KODE QR v2.9 (DEFAULT ON • SMOOTH 60FPS LOCK-ON): fix integral windup, fix false-positive HP mati di bezel biru tua, & VIM release tidak lagi melempar kursor ke pojok saat PayScreen aktif!
+--    + ANTI-STUCK MOBILE JOYSTICK (VIM SAFE GUARD): VIM hanya aktif saat layar modal terbuka, lepas ke pojok netral HANYA setelah modal tutup & otomatis reset DynamicThumbstick!
 --    + AUTO UANG TUNAI (DEFAULT ON • PURE-GUI): sorot tiap lembar, ketuk FOTOKOPI, hitung nominal asli vs Harus dibayar -> auto klik Uang kurang (TOLAK) atau Menerima Uang!
---    + AUTO PINDAI KODE QR (DEFAULT ON • PURE-GUI): geser & kunci bingkai kuning mengikuti QR yang goyang sampai 100% + auto tap HP bila layar mati!
 --    + AUTO GESEK KARTU & TAHAN PIN (DEFAULT ON • PURE-GUI): gesek kartu ke bawah mulus adaptif + tahan "TAHAN: TUTUP MATA"!
 --    + SCANNER KTP 6/7 OTOMATIS (DEFAULT ON • HUD PASIF): cek Masa Berlaku EXPIRED (vs Hari ini), Kode Kota (10 kota resmi), Lambang, Typo PENGHUMI, Sinar UV, Cerita Odd!
---    + AUTO MINIGAME REPAIR v2.8 (DEFAULT ON • DUAL-ENGINE): Deteksi rekursif PlayerGui + Palu Dipan velocity-lead + Pipa/Kunci/Sinyal/Lampu/Kecoa + 4x Retry Server & VIM Nanti!
+--    + AUTO MINIGAME REPAIR v2.9 (DEFAULT ON • DUAL-ENGINE): Deteksi rekursif PlayerGui + Palu Dipan motion-sampled + anti-double-hit + Pipa/Kunci/Sinyal/Lampu/Kecoa + 4x Retry Server!
 --    + AUTO PERBAIKI KERUSAKAN + AUTO TP TAGIH SEWA + Quick-TP Prioritas + Multi-Lot ROI 2X + Standar AXAHUB V3
 --==========================================================
 
@@ -1729,28 +1729,30 @@ function F.vimSafePress(x, y)
 	return ok
 end
 
-function F.vimSafeRelease()
+function F.vimSafeRelease(moveNeutral)
 	if not S.VIM then ST.vimIsDown = false; return end
 	if ST.vimIsDown then
 		local rx, ry = ST.vimLastX, ST.vimLastY
 		ST.vimIsDown = false
 		pcall(function() S.VIM:SendMouseButtonEvent(rx, ry, 0, false, game, 1) end)
 	end
-	-- Pindahkan kursor virtual ke pojok netral kanan-atas (jauh dari joystick kiri-bawah mobile!)
-	local cam = workspace.CurrentCamera
-	local vpX = (cam and cam.ViewportSize.X) or 1024
-	pcall(function() S.VIM:SendMouseMoveEvent(math.max(10, math.floor(vpX - 8)), 8, game) end)
+	-- Pindahkan ke pojok netral kanan-atas HANYA saat modal sudah tutup (anti menarik bingkai kuning QR ke pojok!)
+	if moveNeutral then
+		local cam = workspace.CurrentCamera
+		local vpX = (cam and cam.ViewportSize.X) or 1024
+		pcall(function() S.VIM:SendMouseMoveEvent(math.max(10, math.floor(vpX - 8)), 8, game) end)
+	end
 end
 
 function F.vimSafeTap(x, y, holdSec)
 	if not F.vimSafePress(x, y) then return false end
 	task.wait(holdSec or 0.03)
-	F.vimSafeRelease()
+	F.vimSafeRelease(false)
 	return true
 end
 
 function F.restoreMobileJoystick()
-	F.vimSafeRelease()
+	F.vimSafeRelease(true)
 	if F.isAnyChallengeOpen() then return end
 	pcall(function() S.UIS.ModalEnabled = false end)
 	pcall(function() S.GuiService.TouchControlsEnabled = true end)
@@ -2126,15 +2128,15 @@ function F.stepPayCashGui(now)
 	end)
 end
 
--- PURE-GUI AUTO PINDAI KODE QR (Gbr 4: Geser bingkai kuning & terus ikuti QR yang goyang + tap HP bila layar mati!)
+-- PURE-GUI AUTO PINDAI KODE QR v2.9 (Smooth 60fps direct tracking tanpa windup + anti false-positive HP mati di bezel biru tua!)
 function F.inspectPayQRUi(ps)
 	local cam = workspace.CurrentCamera
 	local vpX = (cam and cam.ViewportSize.X) or 1024
 	local okD, desc = pcall(ps.GetDescendants, ps)
 	if not (okD and type(desc) == "table") then return nil end
-	local hasTitle, kodeLbl, yellowFrame, phoneCard, qrImg, darkScreen = false, nil, nil, nil, nil, false
+	local hasTitle, kodeLbl, yellowFrame, bestYelArea, phoneCard, qrImg, darkScreen = false, nil, nil, 0, nil, nil, false
 
-	for i = 1, math.min(#desc, 400) do
+	for i = 1, math.min(#desc, 450) do
 		local o = desc[i]
 		if o:IsA("GuiObject") and F.isDeepVisible(o, ps) then
 			local ap, as = o.AbsolutePosition, o.AbsoluteSize
@@ -2143,12 +2145,12 @@ function F.inspectPayQRUi(ps)
 				local up = string.upper(tostring(select(2, pcall(function() return o.Text end)) or ""))
 				if string.find(up, "PINDAI KODE", 1, true) then hasTitle = true end
 				if string.find(up, "KODE PEMBAYARAN", 1, true) then kodeLbl = o end
-				if cx > vpX * 0.45 and (string.find(up, "MATI", 1, true) or string.find(up, "KETUK", 1, true) or string.find(up, "NYALAKAN", 1, true)) then
+				if cx > vpX * 0.45 and (string.find(up, "MATI", 1, true) or string.find(up, "NYALAKAN", 1, true)) then
 					darkScreen = true
 				end
 			end
-			-- Bingkai kuning di area kanan (biasanya Frame transparan dengan UIStroke kuning atau kuning solid)
-			if cx > vpX * 0.42 and as.X >= 60 and as.Y >= 60 and as.X <= 280 and as.Y <= 280 and math.abs(as.X - as.Y) <= 65 then
+			-- Bingkai kuning di area kanan (pilih area terbesar agar tidak tertimpa garis sudut!)
+			if cx > vpX * 0.35 and as.X >= 55 and as.Y >= 55 and as.X <= 420 and as.Y <= 420 and math.abs(as.X - as.Y) <= 85 then
 				local stroke = o:FindFirstChildOfClass("UIStroke")
 				local isYel = false
 				if stroke then
@@ -2163,7 +2165,10 @@ function F.inspectPayQRUi(ps)
 					local ic = o.ImageColor3
 					if ic.R > 0.72 and ic.G > 0.52 and ic.B < 0.45 then isYel = true end
 				end
-				if isYel then yellowFrame = o end
+				if isYel then
+					local yArea = as.X * as.Y
+					if yArea > bestYelArea then yellowFrame, bestYelArea = o, yArea end
+				end
 			end
 		end
 	end
@@ -2173,42 +2178,51 @@ function F.inspectPayQRUi(ps)
 	if kodeLbl then
 		local cur = kodeLbl.Parent
 		while cur and cur ~= ps do
-			if cur:IsA("GuiObject") and cur.AbsoluteSize.X >= 100 and cur.AbsoluteSize.X <= 420 and cur.AbsoluteSize.Y >= 140 then
+			if cur:IsA("GuiObject") and cur.AbsoluteSize.X >= 100 and cur.AbsoluteSize.X <= 460 and cur.AbsoluteSize.Y >= 140 then
 				phoneCard = cur
-				if cur.AbsoluteSize.X <= 320 then break end
+				if cur.AbsoluteSize.X <= 360 then break end
 			end
 			cur = cur.Parent
 		end
 		if phoneCard then
 			local kBot = kodeLbl.AbsolutePosition.Y + kodeLbl.AbsoluteSize.Y
+			local kCX  = kodeLbl.AbsolutePosition.X + kodeLbl.AbsoluteSize.X * 0.5
+			local bestArea = 0
 			for _, sub in ipairs(phoneCard:GetDescendants()) do
 				if sub:IsA("GuiObject") and sub ~= yellowFrame and sub ~= kodeLbl and F.isDeepVisible(sub, ps) then
 					local as, ap = sub.AbsoluteSize, sub.AbsolutePosition
-					if ap.Y >= kBot - 10 and as.X >= 55 and as.Y >= 55 and as.X <= 240 and as.Y <= 240 and math.abs(as.X - as.Y) <= 45 then
-						if sub:IsA("ImageLabel") or sub:IsA("Frame") then qrImg = sub; break end
+					local sCX = ap.X + as.X * 0.5
+					if ap.Y >= kBot - 12 and as.X >= 60 and as.Y >= 60 and as.X <= 280 and as.Y <= 280 and math.abs(as.X - as.Y) <= 50 and math.abs(sCX - kCX) <= 55 then
+						local area = as.X * as.Y
+						if area > bestArea then qrImg, bestArea = sub, area end
+					end
+				end
+			end
+			-- Cek overlay hitam terpisah di atas layar HP (JANGAN cek warna bezel phoneCard sendiri agar tidak false-positive!)
+			if not darkScreen then
+				local pArea = phoneCard.AbsoluteSize.X * phoneCard.AbsoluteSize.Y
+				for _, sub in ipairs(phoneCard:GetDescendants()) do
+					if sub:IsA("GuiObject") and sub ~= phoneCard and sub ~= kodeLbl and sub ~= yellowFrame and F.isDeepVisible(sub, ps) then
+						local c = sub.BackgroundColor3
+						local sArea = sub.AbsoluteSize.X * sub.AbsoluteSize.Y
+						if sub.BackgroundTransparency < 0.30 and c.R < 0.14 and c.G < 0.14 and c.B < 0.14 and sArea >= pArea * 0.55 and sub.ZIndex >= kodeLbl.ZIndex then
+							darkScreen = true; break
+						end
 					end
 				end
 			end
 		end
 	else
-		-- Jika "Kode pembayaran" tidak terlihat saat Pindai kode aktif -> layar HP kemungkinan sedang MATI!
+		-- Jika "Kode pembayaran" tidak terlihat saat Pindai kode aktif -> layar HP benar-benar MATI!
 		darkScreen = true
-		for i = 1, math.min(#desc, 400) do
+		for i = 1, math.min(#desc, 450) do
 			local o = desc[i]
 			if o:IsA("GuiObject") and o ~= yellowFrame and F.isDeepVisible(o, ps) then
 				local ap, as = o.AbsolutePosition, o.AbsoluteSize
-				if ap.X > vpX * 0.46 and as.X >= 110 and as.X <= 340 and as.Y >= 160 and as.Y <= 520 then
+				if ap.X > vpX * 0.44 and as.X >= 110 and as.X <= 380 and as.Y >= 160 and as.Y <= 560 then
 					phoneCard = o; break
 				end
 			end
-		end
-	end
-
-	-- Cek apakah ada lapisan hitam/gelap menutupi layar HP
-	if phoneCard and not darkScreen then
-		local c = phoneCard.BackgroundColor3
-		if phoneCard.BackgroundTransparency < 0.25 and c.R < 0.22 and c.G < 0.22 and c.B < 0.25 then
-			darkScreen = true
 		end
 	end
 	return { kodeLbl = kodeLbl, yellowFrame = yellowFrame, phoneCard = phoneCard, qrImg = qrImg, darkScreen = darkScreen }
@@ -2219,7 +2233,7 @@ function F.stepPayQRGui(now)
 	if not ps then return end
 	if not C.autoPayQR or ST.payQrBusy or ST.payCardBusy or ST.payCashBusy or ST.payScamDetected then return end
 	if UI.mainWin and UI.mainWin.Visible then return end
-	if (now - ST.payScreenSeenAt) < 0.35 or (now - ST.lastQrTryAt) < 0.45 then return end
+	if (now - ST.payScreenSeenAt) < 0.35 or (now - ST.lastQrTryAt) < 0.40 then return end
 
 	local info = F.inspectPayQRUi(ps)
 	if not info then return end
@@ -2228,7 +2242,7 @@ function F.stepPayQRGui(now)
 	ST.lastQrTryAt = now
 	task.spawn(function()
 		pcall(function()
-			-- 1. Bila layar HP mati / gelap -> tap langsung layar HP ("Kode pembayaran") agar nyala lagi!
+			-- 1. Bila layar HP benar-benar mati / gelap -> tap langsung layar HP agar menyala kembali!
 			if info.darkScreen and info.phoneCard then
 				F.pushLog("Auto PayQR: layar HP mati -> tap untuk menyalakan kembali!")
 				local px, py = F.guiCenterScreen(info.phoneCard, 0.5, 0.5)
@@ -2242,8 +2256,14 @@ function F.stepPayQRGui(now)
 				if info.qrImg and info.qrImg.Parent and F.isDeepVisible(info.qrImg, ps) then
 					return F.guiCenterScreen(info.qrImg, 0.5, 0.5)
 				elseif info.kodeLbl and info.kodeLbl.Parent and F.isDeepVisible(info.kodeLbl, ps) then
-					local kx, ky = F.guiCenterScreen(info.kodeLbl, 0.5, 1.0)
-					return kx, ky + math.max(58, math.floor(info.kodeLbl.AbsoluteSize.Y * 2.5))
+					local kx, kBotY = F.guiCenterScreen(info.kodeLbl, 0.5, 1.0)
+					if info.phoneCard and info.phoneCard.Parent and F.isDeepVisible(info.phoneCard, ps) then
+						local _, pBotY = F.guiCenterScreen(info.phoneCard, 0.5, 1.0)
+						if pBotY > kBotY + 80 then
+							return kx, math.floor(kBotY + (pBotY - kBotY) * 0.46)
+						end
+					end
+					return kx, kBotY + math.max(62, math.floor(info.kodeLbl.AbsoluteSize.Y * 2.6))
 				elseif info.phoneCard and info.phoneCard.Parent and F.isDeepVisible(info.phoneCard, ps) then
 					return F.guiCenterScreen(info.phoneCard, 0.5, 0.56)
 				end
@@ -2251,30 +2271,42 @@ function F.stepPayQRGui(now)
 			end
 
 			local fx, fy = F.guiCenterScreen(info.yellowFrame, 0.5, 0.5)
-			F.pushLog("Auto PayQR: mengunci bingkai kuning ke atas Kode Pembayaran sampai 100%...")
+			local tx0, ty0 = getTargetXY()
+			if not tx0 then return end
+			F.pushLog("Auto PayQR: mengunci bingkai kuning smooth 60fps ke Kode Pembayaran...")
 			if not F.vimSafePress(fx, fy) then return end
-			local ptrX, ptrY = fx, fy
+			-- 2. Glide mulus 0.18s dari pusat bingkai kuning ke pusat QR agar grab tidak pernah lepas!
+			local g0, gDur = os.clock(), 0.18
+			local curX, curY = fx, fy
+			while ST.alive and isGuiNodeVisible(ps) and not (UI.mainWin and UI.mainWin.Visible) do
+				local p = math.clamp((os.clock() - g0) / gDur, 0, 1)
+				local tx, ty = getTargetXY()
+				if not tx then break end
+				curX = fx + (tx - fx) * p
+				curY = fy + (ty - fy) * p
+				F.vimSafeMove(curX, curY)
+				if p >= 1 then break end
+				S.RunService.Heartbeat:Wait()
+			end
+			-- 3. Smooth damped direct tracking (0 integral windup -> selalu menempel di tengah QR!)
 			local t0, lastDarkChk = os.clock(), 0
-			while ST.alive and isGuiNodeVisible(ps) and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - t0) < 11.5 do
+			while ST.alive and isGuiNodeVisible(ps) and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - t0) < 15.0 do
 				local nowT = os.clock()
-				if (nowT - lastDarkChk) >= 0.30 then
+				if (nowT - lastDarkChk) >= 0.35 then
 					lastDarkChk = nowT
 					local live = F.inspectPayQRUi(ps)
 					if live and live.darkScreen then break end
 				end
 				local tx, ty = getTargetXY()
 				if not tx then break end
-				local curFX, curFY = F.guiCenterScreen(info.yellowFrame, 0.5, 0.5)
-				local dx, dy = tx - curFX, ty - curFY
-				if math.abs(dx) > 2 or math.abs(dy) > 2 then
-					ptrX = ptrX + math.clamp(dx, -26, 26)
-					ptrY = ptrY + math.clamp(dy, -26, 26)
-					F.vimSafeMove(ptrX, ptrY)
-				end
+				curX = curX + (tx - curX) * 0.62
+				curY = curY + (ty - curY) * 0.62
+				F.vimSafeMove(curX, curY)
 				S.RunService.Heartbeat:Wait()
 			end
 		end)
-		F.vimSafeRelease()
+		-- Lepas tombol TANPA melempar kursor ke pojok saat PayScreen masih terbuka!
+		F.vimSafeRelease(not isGuiNodeVisible(ps))
 		ST.payQrBusy = false
 	end)
 end
@@ -2916,7 +2948,7 @@ function F.stepAutomation(now)
 	local modalNow = F.isManualModalOpen() or (rsNow ~= nil)
 	if ST.lastModalOpen and not modalNow then
 		ST.lastModalClosedAt = now
-		F.vimSafeRelease()
+		F.vimSafeRelease(true)
 		if ST.vimUsedInModal then
 			ST.needJoyRestoreAt = now + 0.35
 		end
@@ -3253,7 +3285,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v2.8 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v2.9 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -3777,7 +3809,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v2.8", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v2.9", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -3958,7 +3990,7 @@ end
 
 function F.destroy()
 	ST.alive = false
-	F.vimSafeRelease()
+	F.vimSafeRelease(true)
 	for _, c in ipairs(ST.conns) do pcall(function() c:Disconnect() end) end
 	table.clear(ST.conns)
 	if UI.gui and UI.gui.Parent then pcall(function() UI.gui:Destroy() end) end
@@ -3980,8 +4012,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v2.8 aktif — Anti-Stuck Joystick Mobile + Auto Tunai (FOTOKOPI->Tolak) + Auto Pindai QR (Auto Wake) + KTP 6/7 Scanner + Palu Dipan Lead siap!")
-F.notify("AXAHUB — Simulator Bos Kos v2.8", "Aktif! Auto Tunai/QR/Kartu + KTP 6/7 + Palu Dipan + Anti-Stuck Joystick siap.", 4)
+F.pushLog("BosKos Hub v2.9 aktif — Smooth 60fps Auto Pindai QR (0 windup + fix bezel gelap) + Anti-Stuck Joystick + Auto Tunai/Kartu + KTP 6/7 siap!")
+F.notify("AXAHUB — Simulator Bos Kos v2.9", "Aktif! Auto Pindai QR Smooth 60fps + Auto Tunai/Kartu + KTP 6/7 + Anti-Stuck Joystick siap.", 4)
 
 do
 	local lastRefresh = 0
