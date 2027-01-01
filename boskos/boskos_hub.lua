@@ -1,8 +1,8 @@
 --==========================================================
---  boskos_hub.lua (v4.4 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v5.0 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + BK_GuiDump 2.txt + BK_GuiDump 3.txt + BK_GuiDumpV2.txt + SS GUI):
---    + FIX PAYCASH ('UANG KURANG' / 'MENERIMA UANG') & AUTO TP TEMPAT LIMBAH (Dump) v4.4:
+--    + FIX PAYCASH ('UANG KURANG' / 'MENERIMA UANG') & AUTO TP TEMPAT LIMBAH (Dump) v5.0:
 --        1) Fix PayCash: jika terdeteksi `uang_uv_palsu` / `FOTOKOPI` / `ST.payScamDetected` atau uang kurang -> langsung klik 'Uang kurang' via `F.vimSafeClickBtn` (ZERO 0-arg `c:Fire()`, retry 4x sampai layar tutup!); jika 0 FOTOKOPI & uang cukup -> langsung klik 'Menerima Uang'!
 --        2) Auto Sapu Sampah + TP Plot & Tempat Limbah (`Shared.KostLayout.Dump = (24,0,-4)`): otomatis TP ke Tempat Limbah saat membawa sampah (`Errands.Carry.Kind == "Trash"`) / bak penuh (`Errands.Dump`) + TP ke Bin Kamar penuh (`Errands.Bins`) + tombol 'Tempat Limbah' di KOSTLAYOUT RESMI!
 --    + ANTI SALAH TP PLOT + 8/8 REPAIR VISUAL SOLVER + KTP 7/7 FULL AUTO (FOTO/CERITA/TERIMA/TOLAK/POPUP) + TAB OTOMASI 9 TOGGLE RAPI
@@ -2412,6 +2412,7 @@ end
 
 function F.restoreMobileJoystick()
 	F.vimSafeRelease(true)
+	if F.v5Cleanup then pcall(F.v5Cleanup) end
 	if F.isAnyChallengeOpen() then return end
 	pcall(function() S.UIS.ModalEnabled = false end)
 	pcall(function() S.GuiService.TouchControlsEnabled = true end)
@@ -2755,7 +2756,7 @@ function F.stepPayCardGui(now)
 	end)
 end
 
--- PURE-GUI AUTO UANG TUNAI v4.4: Deteksi FOTOKOPI / uang_uv_palsu -> langsung klik 'Uang kurang'; 0 FOTOKOPI & cukup -> langsung klik 'Menerima Uang' (ZERO 0-arg c:Fire()!)
+-- PURE-GUI AUTO UANG TUNAI v5.0: Deteksi FOTOKOPI / uang_uv_palsu -> langsung klik 'Uang kurang'; 0 FOTOKOPI & cukup -> langsung klik 'Menerima Uang' (ZERO 0-arg c:Fire()!)
 function F.inspectPayCashUi(ps)
 	local imgCfg = ST.cfgImages or {}
 	local id100 = tostring(imgCfg.uang_100rb or 133837601920552)
@@ -3923,6 +3924,7 @@ function F.stepRemoteAutomations(now)
 end
 
 function F.stepAutomation(now)
+		if F.stepV5Pro then F.stepV5Pro(now) end
 	if not ST.alive then return end
 	if C.autoPrompt and HAS_FIREPROMPT and not F.isManualModalOpen() and not F.getOpenRepairScreen() and (now - ST.lastPromptAction) >= C.promptDelay then
 		local near = F.findNearbyPrompts(C.promptRange)
@@ -4530,7 +4532,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v4.4 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v5.0 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -5061,7 +5063,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v4.4", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v5.0", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -5240,6 +5242,1029 @@ function F.refreshDashboard()
 	end
 end
 
+
+------------------- V5.0 PRO+ ENGINE & UI EXTENSION (22 FITUR LENGKAP) -------------------
+do
+	-- Default v5.0 config keys (tersimpan otomatis di config)
+	local v5Defaults = {
+		autoRemoteCollect = false,
+		autoRemind        = false,
+		autoRemoteTenants = false,
+		autoPackages      = false,
+		autoBins          = false,
+		autoTour          = false,
+		autoParty         = false,
+		autoAnnounce      = false,
+		autoChaseThief    = false,
+		autoUpgradeRooms  = false,
+		upgradeItemFilter = "All",
+		maxPayback        = 45,
+		autoEstate        = false,
+		autoExpandBuild   = false,
+		autoStaff         = false,
+		selectedStaff     = "Penjaga",
+		selectedTheme     = 1,
+		stopAtTargetCash  = false,
+		targetCash        = 0,
+		reserveCash       = 3000000,
+		spendLimit        = 0,
+		salaryLimit       = 2500000,
+		visualCashOn      = false,
+		visualCashAmount  = 999999999,
+		taskEsp           = false,
+		antiAfk           = true,
+	}
+	for k, v in pairs(v5Defaults) do
+		if C[k] == nil then C[k] = v end
+	end
+
+	local V5 = {
+		busy         = false,
+		chasing      = false,
+		lastStep     = 0,
+		lastAnnounce = 0,
+		announceIdx  = 1,
+		lastEsp      = 0,
+		lastVisual   = 0,
+		spent        = 0,
+		targetHit    = false,
+		startedAt    = os.clock(),
+		retries      = {},
+		remindedAt   = {},
+		earnings     = {},
+		espFolder    = nil,
+		cashLabel    = nil,
+		realCashText = nil,
+		stats = {
+			paid = 0, fail = 0, repaired = 0, accepted = 0, rejected = 0,
+			packages = 0, bins = 0, tours = 0, parties = 0,
+			upgraded = 0, estate = 0, built = 0, hired = 0, caught = 0,
+		},
+		mods = nil,
+	}
+	ST.v5 = V5
+
+	local function loadV5Mods()
+		if V5.mods then return V5.mods end
+		local shared = S.RS:FindFirstChild("Shared")
+		if not shared then return nil end
+		local cfg = shared:FindFirstChild("Config")
+		local function safeReq(inst)
+			if not inst then return nil end
+			local ok, mod = pcall(require, inst)
+			return ok and mod or nil
+		end
+		local remMod = safeReq(shared:FindFirstChild("Remotes"))
+		V5.mods = {
+			Remotes    = remMod,
+			Request    = (remMod and remMod.Request) or S.RS:FindFirstChild("KostRequest"),
+			RoomsCfg   = safeReq(cfg and cfg:FindFirstChild("Rooms")),
+			Balance    = safeReq(cfg and cfg:FindFirstChild("Balance")),
+			Applicants = safeReq(cfg and cfg:FindFirstChild("Applicants")),
+			Checks     = safeReq(cfg and cfg:FindFirstChild("Checks")),
+			StaffCfg   = safeReq(cfg and cfg:FindFirstChild("Staff")),
+			KostLayout = safeReq(shared:FindFirstChild("KostLayout")),
+			RoomRules  = safeReq(shared:FindFirstChild("RoomRules")),
+		}
+		return V5.mods
+	end
+
+	local function v5Rupiah(val)
+		local n = math.floor(math.abs(tonumber(val) or 0))
+		local digits = tostring(n)
+		local grouped = digits:reverse():gsub("(%d%d%d)", "%1."):reverse():gsub("^%.", "")
+		return ((tonumber(val) or 0) < 0 and "-Rp" or "Rp") .. grouped
+	end
+
+	local function v5Ready(key)
+		local e = V5.retries[key]
+		return not e or os.clock() >= e.at
+	end
+	local function v5Fail(key)
+		local e = V5.retries[key]
+		local d = e and math.min(e.delay * 2, 60) or 5
+		V5.retries[key] = { at = os.clock() + d, delay = d }
+		V5.stats.fail += 1
+	end
+	local function v5Ok(key)
+		V5.retries[key] = nil
+	end
+
+	local function v5Earn(amount)
+		amount = tonumber(amount) or 0
+		if amount <= 0 then return end
+		table.insert(V5.earnings, { at = os.clock(), amount = amount })
+	end
+
+	local function v5HourlyRate()
+		local now = os.clock()
+		local elapsed = now - V5.startedAt
+		if elapsed < 30 then return 0 end
+		while V5.earnings[1] and (now - V5.earnings[1].at) > 600 do
+			table.remove(V5.earnings, 1)
+		end
+		local tot = 0
+		for _, e in ipairs(V5.earnings) do tot += e.amount end
+		return tot / math.min(elapsed, 600) * 3600
+	end
+
+	local function v5PlayerBusy()
+		local pg = S.LocalPlayer:FindFirstChild("PlayerGui")
+		local jk = pg and pg:FindFirstChild("JuraganKost")
+		local cv = jk and jk:FindFirstChild("Canvas")
+		if jk and jk:FindFirstChild("Title") then return true end
+		if not cv then return false end
+		for _, nm in ipairs({ "CheckScreen", "PayScreen", "RepairScreen", "Receipt", "Cutscene", "Title" }) do
+			if cv:FindFirstChild(nm) then return true end
+		end
+		return false
+	end
+
+	local function v5Invoke(action, payload)
+		local m = loadV5Mods()
+		local remote = m and m.Request
+		if not remote then return nil end
+		local ok, res, snap = pcall(function()
+			return remote:InvokeServer(action, payload)
+		end)
+		if not ok then
+			V5.stats.fail += 1
+			return nil
+		end
+		if type(snap) == "table" and F.applyServerState then
+			pcall(F.applyServerState, snap)
+		elseif type(snap) == "table" and ST then
+			ST.liveState = snap
+		end
+		return res
+	end
+
+	local function v5GetState()
+		local st = ST.liveState or ST.lastState
+		if type(st) ~= "table" then
+			v5Invoke("State")
+			st = ST.liveState or ST.lastState
+		end
+		return type(st) == "table" and st or nil
+	end
+
+	local function v5RoomsMap(st)
+		local map = {}
+		if type(st and st.Rooms) ~= "table" then return map end
+		for k, rm in pairs(st.Rooms) do
+			if type(rm) == "table" then
+				map[rm.Id or k] = rm
+			end
+		end
+		return map
+	end
+
+	local function v5LotsMap(st)
+		local map = {}
+		if type(st and st.Lots) ~= "table" then return map end
+		for k, lt in pairs(st.Lots) do
+			if type(lt) == "table" then
+				map[lt.Id or k] = lt
+			end
+		end
+		return map
+	end
+
+	local function v5KostLots(lots)
+		local out = {}
+		for id, lt in pairs(lots) do
+			if not lt.Sport then table.insert(out, id) end
+		end
+		table.sort(out)
+		return out
+	end
+
+	local function v5Affordable(st, cost)
+		cost = tonumber(cost) or 0
+		if cost <= 0 then return false end
+		local cash = tonumber(st and st.Cash) or 0
+		if cash - cost < (tonumber(C.reserveCash) or 0) then return false end
+		if (tonumber(C.spendLimit) or 0) > 0 and (V5.spent + cost) > C.spendLimit then return false end
+		return true
+	end
+
+	local function v5MinTime(kind)
+		local m = loadV5Mods()
+		local base = (m and m.Balance and m.Balance.MinTime and m.Balance.MinTime[kind]) or 2
+		return base + 0.35
+	end
+
+	-- 1. Remote Collect + Pay + MoveIn + Remind
+	local function v5PaymentPayload(payment)
+		if payment.Method ~= "Tunai" then return { Neat = true } end
+		local rej, genuine = {}, 0
+		for i, note in ipairs(payment.Notes or {}) do
+			rej[i] = note.Fake == true
+			if not rej[i] then genuine += (tonumber(note.Value) or 0) end
+		end
+		return { Rejected = rej, Short = genuine < (tonumber(payment.Amount) or 0) }
+	end
+
+	local function v5CollectRoom(id)
+		local key = "V5Collect:" .. tostring(id)
+		if not v5Ready(key) then return false end
+		local res = v5Invoke("Collect", { Room = id })
+		local t0 = os.clock()
+		if not res then v5Fail(key); return false end
+		if res.Refused then v5Fail(key); return false end
+		local payment = res.Payment
+		if not payment then v5Fail(key); return false end
+		local waitSec = math.max(0, (t0 + v5MinTime(payment.Method)) - os.clock())
+		if waitSec > 0 then task.wait(waitSec) end
+		if not ST.alive or v5PlayerBusy() then return false end
+		local payload = v5PaymentPayload(payment)
+		local receipt
+		for _ = 1, 6 do
+			receipt = v5Invoke("Pay", payload)
+			if receipt then break end
+			task.wait(0.45)
+		end
+		if not receipt then v5Fail(key); return false end
+		v5Ok(key)
+		V5.stats.paid += 1
+		local rec = type(receipt) == "table" and receipt or {}
+		v5Earn(rec.Received or 0)
+		if rec.Month == 1 then v5Invoke("MoveIn", { Room = id }) end
+		F.pushLog(("[v5 Remote Tagih] Kamar %s bayar %s (%s)"):format(tostring(id), v5Rupiah(rec.Received or 0), tostring(payment.Method)))
+		return true
+	end
+
+	-- 2. Remote Headless Calon Penghuni (Next -> Ask -> Decide)
+	local V5_MONTHS = {
+		Januari=1, Februari=2, Maret=3, April=4, Mei=5, Juni=6,
+		Juli=7, Agustus=8, September=9, Oktober=10, November=11, Desember=12,
+	}
+	local function v5DateNum(txt)
+		local d, mo, y = tostring(txt or ""):match("^(%d+)%s+(%a+)%s+(%d+)$")
+		return (d and V5_MONTHS[mo] and y) and (tonumber(y) * 10000 + V5_MONTHS[mo] * 100 + tonumber(d)) or nil
+	end
+	local function v5SamePerson(look, photo)
+		if type(look) ~= "table" or type(photo) ~= "table" then return true end
+		if look.User or photo.User then return look.User == photo.User end
+		for _, f in ipairs({ "Skin", "Hair", "HairColor", "Shirt", "Face", "Glasses" }) do
+			if look[f] ~= photo[f] then return false end
+		end
+		return true
+	end
+	local function v5MeetApplicant(st)
+		if not st.Waiting or not v5Ready("V5Applicant") then return false end
+		local m = loadV5Mods()
+		if not (m and m.Applicants and m.Checks) then return false end
+		local meeting = v5Invoke("Next")
+		local t0 = os.clock()
+		if not meeting or type(meeting.Applicant) ~= "table" then v5Fail("V5Applicant"); return false end
+		local app = meeting.Applicant
+		local card = app.Card or {}
+		local job, city
+		for _, j in ipairs(m.Applicants.Jobs or {}) do if j.Name == card.Job then job = j; break end end
+		for _, c in ipairs(m.Applicants.Cities or {}) do if c[1] == card.City then city = c; break end end
+		local expN, todN = v5DateNum(card.Expiry), v5DateNum(app.Today)
+		if not (job and city and expN and todN) then v5Fail("V5Applicant"); return false end
+
+		local odd = {
+			Foto    = not v5SamePerson(app.Look, card.Photo),
+			Berlaku = expN < todN,
+			Lambang = card.Emblem ~= "lambang_asli",
+			Judul   = card.Title ~= "ktp_dasar",
+			Kode    = tostring(card.Number or ""):sub(1, 3) ~= tostring(city[2]),
+			UV      = card.UV ~= "ktp_uv_asli",
+			Cerita  = false,
+		}
+		local lv = tonumber(st.Level) or 1
+		local ceritaLv = 999
+		for _, chk in ipairs(m.Checks) do if chk.Key == "Cerita" then ceritaLv = chk.Level or 999; break end end
+		if lv >= ceritaLv and m.Applicants.Questions then
+			local qCount = math.min(tonumber(meeting.QuestionsLeft) or 0, #m.Applicants.Questions)
+			for i = 1, qCount do
+				local qk = m.Applicants.Questions[i].Key
+				local rep = v5Invoke("Ask", { Key = qk })
+				if rep and rep.Answer then
+					if qk == "Move" then
+						if m.Applicants.Move and m.Applicants.Move.Odd and table.find(m.Applicants.Move.Odd, rep.Answer) then
+							odd.Cerita = true
+						end
+					elseif job[qk] and rep.Answer == job[qk][2] then
+						odd.Cerita = true
+					end
+				end
+			end
+		end
+
+		local marks = {}
+		for _, chk in ipairs(m.Checks) do
+			if (chk.Level or 1) <= lv and odd[chk.Key] then marks[chk.Key] = true end
+		end
+		local waitSec = math.max(0, (t0 + v5MinTime("Check")) - os.clock())
+		if waitSec > 0 then task.wait(waitSec) end
+		if not ST.alive or v5PlayerBusy() then return false end
+
+		local accept = next(marks) == nil
+		local res = v5Invoke("Decide", { Accept = accept, Marks = marks })
+		if not res then v5Fail("V5Applicant"); return false end
+		v5Ok("V5Applicant")
+		if accept then
+			V5.stats.accepted += 1
+			F.pushLog(("[v5 KTP] Terima %s -> Kamar %s"):format(tostring(card.Name), tostring(res.Room or "-")))
+			if res.Room and C.autoRemoteCollect then v5CollectRoom(res.Room) end
+		else
+			V5.stats.rejected += 1
+			F.pushLog(("[v5 KTP] Tolak penipu %s"):format(tostring(card.Name)))
+		end
+		return true
+	end
+
+	-- 3. Errand Chores: Packages, Room Bins/Dump, Guest Tours
+	local function v5StepChores(st)
+		local err = st.Errands
+		if type(err) ~= "table" then return false end
+		local carry = err.Carry
+		local m = loadV5Mods()
+		local lots = v5LotsMap(st)
+
+		if C.autoTour and err.Tour and not carry and v5Ready("V5Tour") then
+			local res = v5Invoke("Errand", { Do = "Tour" })
+			if res then v5Ok("V5Tour"); V5.stats.tours += 1; return true else v5Fail("V5Tour") end
+		end
+
+		if C.autoPackages then
+			if carry and carry.Kind == "Package" then
+				local k = "V5Pkg:" .. tostring(carry.Id)
+				if v5Ready(k) then
+					local res = v5Invoke("Errand", { Do = "Deliver" })
+					if res then v5Ok(k); V5.stats.packages += 1; F.pushLog("[v5 Paket] Diantar ke kamar " .. tostring(carry.Room)); return true else v5Fail(k) end
+				end
+			elseif not carry then
+				for _, pkg in ipairs(err.Packages or {}) do
+					local k = "V5Pkg:" .. tostring(pkg.Id)
+					if pkg.Free and v5Ready(k) then
+						local res = v5Invoke("Errand", { Do = "Take", Id = pkg.Id })
+						if res then v5Ok(k); return true else v5Fail(k) end
+					end
+				end
+			end
+		end
+
+		if C.autoBins then
+			if not carry or (carry.Kind == "Trash" and (carry.Count or 0) < 3) then
+				for _, binId in ipairs(err.Bins or {}) do
+					local k = "V5Bin:" .. tostring(binId)
+					if v5Ready(k) then
+						local res = v5Invoke("Errand", { Do = "Bin", Id = binId })
+						if res then v5Ok(k); return true else v5Fail(k) end
+					end
+				end
+			end
+			if carry and carry.Kind == "Trash" and v5Ready("V5Dump") then
+				if m and m.KostLayout then pcall(function() m.KostLayout.use(m.KostLayout.planOf(lots, st.Facilities and st.Facilities.Lift)) end) end
+				for id, lt in pairs(lots) do
+					if not lt.Sport and (not (m and m.KostLayout and m.KostLayout.gateLot) or m.KostLayout.gateLot(id) == id) then
+						local res = v5Invoke("Errand", { Do = "Dump", Id = id })
+						if res then v5Ok("V5Dump"); V5.stats.bins += (carry.Count or 1); F.pushLog("[v5 Limbah] Buang " .. tostring(carry.Count or 1) .. " kantong"); return true end
+					end
+				end
+				v5Fail("V5Dump")
+			end
+		end
+		return false
+	end
+
+	-- 4. Party & Announcements
+	local function v5StepSocial(st)
+		local m = loadV5Mods()
+		local lots = v5LotsMap(st)
+		if C.autoParty and m and m.RoomsCfg and m.RoomsCfg.Garden then
+			local maxG = #m.RoomsCfg.Garden
+			for _, id in ipairs(v5KostLots(lots)) do
+				local k = "V5Party:" .. tostring(id)
+				if (lots[id].Garden or 0) >= maxG and v5Ready(k) then
+					local res = v5Invoke("Party", { Lot = id })
+					if res then
+						v5Ok(k); V5.stats.parties += 1; v5Earn(res.Money or 0)
+						F.pushLog(("[v5 Party] Pesta petak %d (+%s)"):format(id, v5Rupiah(res.Money or 0)))
+						return true
+					else v5Fail(k) end
+				end
+			end
+		end
+		if C.autoAnnounce and (os.clock() - V5.lastAnnounce) >= 46 then
+			local keys = { "Sapa", "Bersih", "KerjaBakti" }
+			local ak = keys[((V5.announceIdx - 1) % #keys) + 1]
+			V5.announceIdx += 1
+			V5.lastAnnounce = os.clock()
+			if v5Invoke("Announce", { Key = ak }) then
+				F.pushLog("[v5 Pengumuman] " .. ak)
+				return true
+			end
+		end
+		return false
+	end
+
+	-- 5. Thief Position & Pathfinding Chase + TP Maling
+	function F.getThiefPosition()
+		local prompts = workspace:FindFirstChild("KostPrompts")
+		if prompts then
+			for _, obj in ipairs(prompts:GetDescendants()) do
+				if obj:IsA("ProximityPrompt") and obj.ActionText == "Tangkap!" then
+					local part = obj:FindFirstAncestorWhichIsA("BasePart")
+					if part and part.Position.Y > -20 then return part.Position end
+				end
+			end
+		end
+		return nil
+	end
+
+	function F.tpToThief()
+		local pos = F.getThiefPosition()
+		if not pos then
+			F.notify("TP Maling", "Tidak ada maling aktif saat ini.", 3)
+			return false
+		end
+		local ch = S.LocalPlayer.Character
+		local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			hrp.CFrame = CFrame.new(pos + Vector3.new(0, 3, 2))
+			if v5Invoke("Catch") then V5.stats.caught += 1 end
+			F.notify("TP Maling", "Teleport ke posisi maling & kirim Catch!", 3)
+			return true
+		end
+		return false
+	end
+
+	local function v5ChaseThief(st)
+		if not (C.autoChaseThief and st.Thief) or V5.chasing then return end
+		local pos = F.getThiefPosition()
+		if not pos then return end
+		V5.chasing = true
+		task.spawn(function()
+			local pfs = game:GetService("PathfindingService")
+			local deadline = os.clock() + 45
+			while ST.alive and C.autoChaseThief and os.clock() < deadline do
+				local curSt = ST.liveState or ST.lastState
+				if curSt and not curSt.Thief then break end
+				local target = F.getThiefPosition()
+				local ch = S.LocalPlayer.Character
+				local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+				local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+				if not (target and hum and hrp) or v5PlayerBusy() then task.wait(0.3); continue end
+				if (target - hrp.Position).Magnitude <= 15 then
+					if v5Invoke("Catch") then V5.stats.caught += 1; F.pushLog("[v5 Maling] Tertangkap!"); break end
+				end
+				local path = pfs:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
+				local ok = pcall(path.ComputeAsync, path, hrp.Position, target)
+				local pts = ok and path.Status == Enum.PathStatus.Success and path:GetWaypoints() or {}
+				if #pts >= 2 then
+					for i = 2, math.min(#pts, 5) do
+						if pts[i].Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+						hum:MoveTo(pts[i].Position)
+						task.wait(0.22)
+					end
+				else
+					hum:MoveTo(target)
+					task.wait(0.45)
+				end
+			end
+			V5.chasing = false
+		end)
+	end
+
+	-- 6. Auto Shop: Staff, ROI Room Upgrades, Facilities/Estate, Build Rooms/Floors/Balcony/Lots
+	local function v5StepShop(st)
+		local m = loadV5Mods()
+		if not (m and m.RoomsCfg and m.RoomRules) then return false end
+		local rooms = v5RoomsMap(st)
+		local lots = v5LotsMap(st)
+		local kLots = v5KostLots(lots)
+
+		-- Auto Staff
+		if C.autoStaff and m.StaffCfg then
+			for _, job in ipairs(m.StaffCfg) do
+				local hired = st.Staff and st.Staff[job.Key]
+				local total = hired and hired.Count or 0
+				local key = "V5Staff:" .. job.Key
+				local cost = math.floor(job.Cost * (1.5 ^ total) / 100000 + 0.5) * 100000
+				if (not hired or hired.On) and total < #kLots and ((st.Salary or 0) + job.Salary) <= (C.salaryLimit or 2500000) and v5Ready(key) and v5Affordable(st, cost) then
+					if v5Invoke("Staff", { Key = job.Key, Hire = true }) then
+						v5Ok(key); V5.spent += cost; V5.stats.hired += 1
+						F.pushLog("[v5 Staf] Rekrut " .. tostring(job.Label or job.Key))
+						return true
+					else v5Fail(key) end
+				end
+			end
+		end
+
+		-- Auto Upgrade Rooms (ROI Payback Tercepat)
+		if C.autoUpgradeRooms then
+			local working = {}
+			for _, wid in ipairs(st.Works or {}) do working[wid] = true end
+			local ceiling = 0
+			if m.Applicants and m.Applicants.Jobs then
+				for _, j in ipairs(m.Applicants.Jobs) do ceiling = math.max(ceiling, j.Budget or 0) end
+			end
+			local best
+			for id, rm in pairs(rooms) do
+				if rm.Tenant and rm.Items and not working[id] then
+					local rent = m.RoomRules.rent and m.RoomRules.rent(rm.Items) or (rm.Rent or 0)
+					for _, item in ipairs(m.RoomsCfg.Items or {}) do
+						if C.upgradeItemFilter == "All" or C.upgradeItemFilter == item.Key then
+							local owned = rm.Items[item.Key] or 0
+							local lvl = item.Levels and item.Levels[owned + 1]
+							local gain = lvl and (lvl.Rent - (owned > 0 and item.Levels[owned].Rent or 0)) or 0
+							local k = ("V5Upg:%d:%s"):format(id, item.Key)
+							if lvl and gain > 0 and (ceiling == 0 or (rent + gain) <= ceiling) and v5Ready(k) and v5Affordable(st, lvl.Cost) then
+								local pb = lvl.Cost / gain
+								if pb <= (C.maxPayback or 45) and (not best or pb < best.pb) then
+									best = { key = k, id = id, item = item.Key, cost = lvl.Cost, name = lvl.Name, pb = pb }
+								end
+							end
+						end
+					end
+				end
+			end
+			if best then
+				if v5Invoke("Upgrade", { Room = best.id, Item = best.item }) then
+					v5Ok(best.key); V5.spent += best.cost; V5.stats.upgraded += 1
+					F.pushLog(("[v5 Upgrade] R%d +%s (%s)"):format(best.id, tostring(best.name), v5Rupiah(best.cost)))
+					return true
+				else v5Fail(best.key) end
+			end
+		end
+
+		-- Auto Estate (Facilities + Parking/Garden/Laundry)
+		if C.autoEstate then
+			local tallest = 0
+			for _, id in ipairs(kLots) do tallest = math.max(tallest, lots[id].Floors or 1) end
+			for _, fac in ipairs(m.RoomsCfg.Facilities or {}) do
+				local k = "V5Fac:" .. fac.Key
+				if st.Facilities and not st.Facilities[fac.Key] and (fac.Key ~= "Lift" or tallest >= 2) and v5Ready(k) and v5Affordable(st, fac.Cost) then
+					if v5Invoke("Facility", { Key = fac.Key }) then
+						v5Ok(k); V5.spent += fac.Cost; V5.stats.estate += 1
+						F.pushLog("[v5 Fasilitas] Pasang " .. tostring(fac.Label or fac.Key))
+						return true
+					else v5Fail(k) end
+				end
+			end
+			if m.KostLayout then pcall(function() m.KostLayout.use(m.KostLayout.planOf(lots, st.Facilities and st.Facilities.Lift)) end) end
+			for _, id in ipairs(kLots) do
+				local frontId = (m.KostLayout and m.KostLayout.frontLot and m.KostLayout.frontLot(id)) or id
+				local srvId = (m.KostLayout and m.KostLayout.serviceLot and m.KostLayout.serviceLot(id)) or id
+				local checks = {
+					{ act = "Parking", tbl = m.RoomsCfg.Parking, cur = (lots[frontId] and lots[frontId].Parking) or 0 },
+					{ act = "Garden",  tbl = m.RoomsCfg.Garden,  cur = lots[id].Garden or 0 },
+					{ act = "Laundry", tbl = m.RoomsCfg.Laundry, cur = (lots[srvId] and lots[srvId].Laundry) or 0 },
+				}
+				for _, ch in ipairs(checks) do
+					local nxt = ch.tbl and ch.tbl[ch.cur + 1]
+					local k = ("V5Est:%s:%d"):format(ch.act, id)
+					if nxt and v5Ready(k) and v5Affordable(st, nxt.Cost) then
+						if v5Invoke(ch.act, { Lot = id }) then
+							v5Ok(k); V5.spent += nxt.Cost; V5.stats.estate += 1
+							F.pushLog(("[v5 Estate] %s Petak %d"):format(ch.act, id))
+							return true
+						else v5Fail(k) end
+					end
+				end
+			end
+		end
+
+		-- Auto Expand Build (Open Room -> Floor -> Balcony -> BuyLot)
+		if C.autoExpandBuild then
+			if m.KostLayout then pcall(function() m.KostLayout.use(m.KostLayout.planOf(lots, st.Facilities and st.Facilities.Lift)) end) end
+			for _, id in ipairs(kLots) do
+				local lt = lots[id]
+				local floors = lt.Floors or 1
+				if m.RoomRules.nextRoom and m.RoomRules.nextRoom(rooms, lots, id) then
+					local cost = m.RoomRules.roomCost and m.RoomRules.roomCost(m.RoomRules.count(rooms) + 1) or 0
+					local k = "V5Open:" .. id
+					if cost > 0 and v5Ready(k) and v5Affordable(st, cost) then
+						if v5Invoke("Open", { Lot = id }) then v5Ok(k); V5.spent += cost; V5.stats.built += 1; F.pushLog("[v5 Bangun] Kamar baru Petak " .. id); return true else v5Fail(k) end
+					end
+				elseif floors < 3 then
+					local cost = m.RoomRules.floorCost and m.RoomRules.floorCost(id, floors + 1) or 0
+					local k = "V5Floor:" .. id
+					if cost > 0 and v5Ready(k) and v5Affordable(st, cost) then
+						if v5Invoke("Floor", { Lot = id }) then v5Ok(k); V5.spent += cost; V5.stats.built += 1; F.pushLog("[v5 Bangun] Lantai " .. (floors + 1) .. " Petak " .. id); return true else v5Fail(k) end
+					end
+				elseif not lt.Balcony then
+					local k = "V5Balc:" .. id
+					if v5Ready(k) and v5Affordable(st, 500000) then
+						if v5Invoke("Balcony", { Lot = id }) then v5Ok(k); V5.stats.built += 1; F.pushLog("[v5 Bangun] Balkon Petak " .. id); return true else v5Fail(k) end
+					end
+				end
+			end
+			if m.KostLayout and m.RoomRules.lotCost and not (m.RoomRules.unfinished and m.RoomRules.unfinished(rooms, lots, st.Facilities)) then
+				local lCost = m.RoomRules.lotCost(m.RoomRules.count(lots))
+				for id = 1, (m.KostLayout.LotCount or 9) do
+					if lCost and not lots[id] and v5Ready("V5Lot:" .. id) and v5Affordable(st, lCost) then
+						for owned, olt in pairs(lots) do
+							if not olt.Sport and m.KostLayout.adjacent and m.KostLayout.adjacent(owned, id) then
+								if v5Invoke("BuyLot", { Lot = id, Use = "Kost" }) then
+									v5Ok("V5Lot:" .. id); V5.spent += lCost; V5.stats.built += 1
+									F.pushLog("[v5 Bangun] Beli Petak baru #" .. id)
+									return true
+								else v5Fail("V5Lot:" .. id) end
+								break
+							end
+						end
+					end
+				end
+			end
+		end
+		return false
+	end
+
+	-- 7. Visual Cash Override (Client-side display only)
+	local function v5RestoreCash()
+		if V5.cashLabel and V5.cashLabel.Parent and V5.realCashText then
+			pcall(function() V5.cashLabel.Text = V5.realCashText end)
+		end
+		V5.cashLabel = nil
+		V5.realCashText = nil
+	end
+
+	local function v5StepVisualCash()
+		if not C.visualCashOn then
+			if V5.cashLabel then v5RestoreCash() end
+			return
+		end
+		local st = ST.liveState or ST.lastState
+		local realStr = v5Rupiah(st and st.Cash or 0)
+		if not (V5.cashLabel and V5.cashLabel.Parent) then
+			local pg = S.LocalPlayer:FindFirstChild("PlayerGui")
+			local jk = pg and pg:FindFirstChild("JuraganKost")
+			if jk then
+				for _, d in ipairs(jk:GetDescendants()) do
+					if d:IsA("TextLabel") and d.TextXAlignment == Enum.TextXAlignment.Right and d.Text == realStr then
+						V5.cashLabel = d
+						V5.realCashText = realStr
+						break
+					end
+				end
+			end
+		end
+		if V5.cashLabel and V5.cashLabel.Parent then
+			V5.realCashText = realStr
+			V5.cashLabel.Text = v5Rupiah(C.visualCashAmount or 999999999)
+		end
+	end
+
+	-- 8. Task ESP Markers (workspace.KostMarks)
+	local function v5ClearEsp()
+		if V5.espFolder and V5.espFolder.Parent then
+			pcall(function() V5.espFolder:Destroy() end)
+		end
+		V5.espFolder = nil
+	end
+
+	local function v5AddMarker(folder, pos, text, col)
+		if not pos then return end
+		local p = Instance.new("Part")
+		p.Name = "Mark"
+		p.Size = Vector3.new(1, 1, 1)
+		p.Position = pos + Vector3.new(0, 4, 0)
+		p.Anchored = true
+		p.Transparency = 1
+		p.CanCollide = false
+		p.CanTouch = false
+		p.CanQuery = false
+		p.Parent = folder
+		local bb = Instance.new("BillboardGui")
+		bb.Size = UDim2.fromOffset(145, 24)
+		bb.AlwaysOnTop = true
+		bb.MaxDistance = 280
+		bb.Parent = p
+		local tl = Instance.new("TextLabel")
+		tl.Size = UDim2.fromScale(1, 1)
+		tl.BackgroundTransparency = 1
+		tl.Font = Enum.Font.GothamBold
+		tl.TextSize = 13
+		tl.TextColor3 = col
+		tl.TextStrokeTransparency = 0.25
+		tl.Text = text
+		tl.Parent = bb
+	end
+
+	local function v5StepEsp()
+		if not C.taskEsp then
+			if V5.espFolder then v5ClearEsp() end
+			return
+		end
+		local st = ST.liveState or ST.lastState
+		local m = loadV5Mods()
+		if not (st and m and m.KostLayout) then return end
+		local origin = F.getMyPlotOrigin and F.getMyPlotOrigin() or nil
+		if typeof(origin) ~= "CFrame" then return end
+
+		v5ClearEsp()
+		local folder = Instance.new("Folder")
+		folder.Name = "KostMarks"
+		folder.Parent = workspace
+		V5.espFolder = folder
+
+		local lots = v5LotsMap(st)
+		pcall(function() m.KostLayout.use(m.KostLayout.planOf(lots, st.Facilities and st.Facilities.Lift)) end)
+		local function toW(v3) return origin:PointToWorldSpace(v3) end
+
+		for id, rm in pairs(v5RoomsMap(st)) do
+			if rm.Tenant and m.KostLayout.roomFrame then
+				local okF, rf = pcall(m.KostLayout.roomFrame, id)
+				if okF and typeof(rf) == "CFrame" then
+					local wp = toW((rf * CFrame.new(3, 0, -8)).Position)
+					if rm.Tenant.Broken then v5AddMarker(folder, wp, "Rusak R" .. id, Color3.fromRGB(255, 110, 90))
+					elseif rm.Tenant.Due then v5AddMarker(folder, wp, "Tagih R" .. id, Color3.fromRGB(110, 255, 140)) end
+				end
+			end
+		end
+		for _, slot in ipairs(st.Trash or {}) do
+			if m.KostLayout.trashSpot then
+				local okS, sp = pcall(m.KostLayout.trashSpot, slot)
+				if okS and typeof(sp) == "Vector3" then v5AddMarker(folder, toW(sp), "Sampah", Color3.fromRGB(230, 210, 120)) end
+			end
+		end
+		local err = st.Errands or {}
+		for _, pkg in ipairs(err.Packages or {}) do
+			if pkg.Free and m.KostLayout.packageSpot then
+				local okP, sp = pcall(m.KostLayout.packageSpot, pkg.Spot)
+				if okP and typeof(sp) == "Vector3" then v5AddMarker(folder, toW(sp), "Paket R" .. tostring(pkg.Room), Color3.fromRGB(110, 195, 255)) end
+			end
+		end
+		for _, bid in ipairs(err.Bins or {}) do
+			if m.KostLayout.binSpot then
+				local okB, sp = pcall(m.KostLayout.binSpot, bid)
+				if okB and typeof(sp) == "Vector3" then v5AddMarker(folder, toW(sp), "Bin R" .. tostring(bid), Color3.fromRGB(230, 210, 120)) end
+			end
+		end
+		if st.Waiting then v5AddMarker(folder, toW(Vector3.new(0, 0, 6)), "Calon Penghuni", Color3.fromRGB(255, 225, 85)) end
+		local tpPos = F.getThiefPosition()
+		if tpPos then v5AddMarker(folder, tpPos, "MALING!", Color3.fromRGB(255, 55, 55)) end
+	end
+
+	-- 9. Master v5.0 Heartbeat Step
+	function F.stepV5Pro(now)
+		if (now - V5.lastVisual) >= 0.25 then
+			V5.lastVisual = now
+			pcall(v5StepVisualCash)
+		end
+		if (now - V5.lastEsp) >= 0.6 then
+			V5.lastEsp = now
+			pcall(v5StepEsp)
+		end
+
+		if UI.v5ReportLbl and UI.v5ReportLbl.Parent then
+			local rate = v5HourlyRate()
+			UI.v5ReportLbl.Text = ("Rate: %s/jam | Tagih:%d | KTP:+%d/-%d | Paket:%d | Bin:%d | Tour:%d | Pesta:%d | Upg:%d | Bangun:%d | Staf:%d | Gagal:%d"):format(
+				v5Rupiah(rate), V5.stats.paid, V5.stats.accepted, V5.stats.rejected,
+				V5.stats.packages, V5.stats.bins, V5.stats.tours, V5.stats.parties,
+				V5.stats.upgraded, V5.stats.built, V5.stats.hired, V5.stats.fail
+			)
+		end
+
+		if V5.busy or (now - V5.lastStep) < 1.1 then return end
+		local anyOn = C.autoRemoteCollect or C.autoRemind or C.autoRemoteTenants
+			or C.autoPackages or C.autoBins or C.autoTour or C.autoParty
+			or C.autoAnnounce or C.autoChaseThief or C.autoUpgradeRooms
+			or C.autoEstate or C.autoExpandBuild or C.autoStaff
+		if not anyOn then return end
+		if v5PlayerBusy() then return end
+
+		V5.lastStep = now
+		V5.busy = true
+		task.spawn(function()
+			local ok, err = pcall(function()
+				local st = v5GetState()
+				if not st then return end
+				-- Target cash stop gate
+				if C.stopAtTargetCash and (tonumber(C.targetCash) or 0) > 0 and (tonumber(st.Cash) or 0) >= C.targetCash then
+					if not V5.targetHit then
+						V5.targetHit = true
+						F.notify("Target Cash Tercapai!", "Kas mencapai " .. v5Rupiah(st.Cash) .. " — Auto Farm v5 dijeda.", 5)
+						F.pushLog("[v5 Target] Target cash tercapai: " .. v5Rupiah(st.Cash))
+					end
+					return
+				else
+					V5.targetHit = false
+				end
+
+				v5ChaseThief(st)
+				if C.autoRemoteTenants and st.Waiting then
+					if v5MeetApplicant(st) then return end
+				end
+				if C.autoRemoteCollect or C.autoRemind then
+					local rooms = v5RoomsMap(st)
+					local bestId, bestBill = nil, -1
+					for id, rm in pairs(rooms) do
+						local t = rm.Tenant
+						if t and t.Due and not t.Refuse and not t.Broken then
+							local stalling = t.Reminded and (os.clock() - (V5.remindedAt[id] or 0)) < 15
+							if not stalling and (rm.Bill or 0) > bestBill and v5Ready("V5Collect:" .. id) then
+								bestId, bestBill = id, (rm.Bill or 0)
+							end
+						end
+					end
+					if bestId then
+						local paid = C.autoRemoteCollect and v5CollectRoom(bestId)
+						if not paid and C.autoRemind and v5Ready("V5Rem:" .. bestId) then
+							if v5Invoke("Remind", { Room = bestId }) then
+								v5Ok("V5Rem:" .. bestId); V5.remindedAt[bestId] = os.clock()
+								F.pushLog("[v5 Remind] Ingatkan kamar " .. tostring(bestId))
+							else v5Fail("V5Rem:" .. bestId) end
+						end
+						return
+					end
+				end
+				if v5StepChores(st) then return end
+				if v5StepSocial(st) then return end
+				v5StepShop(st)
+			end)
+			if not ok then F.pushLog("[v5 Error] " .. tostring(err)) end
+			V5.busy = false
+		end)
+	end
+
+	-- 10. Anti-AFK (LocalPlayer.Idled -> VirtualUser)
+	local vu = select(2, pcall(game.GetService, game, "VirtualUser"))
+	if typeof(vu) == "Instance" and S.LocalPlayer and S.LocalPlayer.Idled then
+		F.track(S.LocalPlayer.Idled:Connect(function()
+			if C.antiAfk then
+				pcall(function()
+					vu:CaptureController()
+					vu:ClickButton2(Vector2.zero)
+				end)
+			end
+		end))
+	end
+
+	-- 11. Hook UI Builders (OTOMASI + TELEPORT) & Destroy cleanly
+	local origBuildAuto = F.buildAutomationTab
+	F.buildAutomationTab = function(pAuto)
+		if origBuildAuto then origBuildAuto(pAuto) end
+		local T = F.getTheme and F.getTheme() or THEMES[C.uiTheme] or THEMES.light
+
+		local hdr = makeCard(pAuto, { LayoutOrder = 20, Size = UDim2.new(1, 0, 0, 44) })
+		New("TextLabel", {
+			Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = T.Lime, Text = "PRO+ v5.0 — HEADLESS FARM, ERRAND, UPGRADE & MANAGER", Parent = hdr,
+		})
+		UI.v5ReportLbl = New("TextLabel", {
+			Position = UDim2.fromOffset(10, 19), Size = UDim2.new(1, -20, 0, 22), BackgroundTransparency = 1,
+			Font = Enum.Font.GothamMedium, TextSize = 8, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = T.Muted, Text = "Rate: Rp0/jam | Statistik aksi v5 siap...", Parent = hdr,
+		})
+
+		F.addSwitchRow(pAuto, 21, "REMOTE AUTO TAGIH SEWA (Collect->Pay)", "Tagih & terima bayar langsung via remote (hormati MinTime, tanpa buka GUI)", "autoRemoteCollect", T.Green)
+		F.addSwitchRow(pAuto, 22, "AUTO REMIND PENUNGGAK (Remind)", "Ingatkan penghuni yang menunda bayar secara otomatis", "autoRemind", T.Amber)
+		F.addSwitchRow(pAuto, 23, "REMOTE AUTO CALON PENGHUNI (KTP 7/7)", "Headless Next->Ask->Decide verifikasi 7/7 KTP + auto terima/tolak", "autoRemoteTenants", T.Cyan)
+		F.addSwitchRow(pAuto, 24, "AUTO ANTAR PAKET (Errand Take/Deliver)", "Ambil paket gratis di rak & antar langsung ke kamar penghuni", "autoPackages", T.Lime)
+		F.addSwitchRow(pAuto, 25, "AUTO SAMPAH KAMAR & BUANG LIMBAH", "Kosongkan bin kamar (Errand Bin) & buang otomatis ke bak besar (Dump)", "autoBins", T.Green)
+		F.addSwitchRow(pAuto, 26, "AUTO TAMU KELILING (Guest Tours)", "Ajak tamu keliling & jelaskan kamar secara otomatis", "autoTour", T.Cyan)
+		F.addSwitchRow(pAuto, 27, "AUTO PESTA TAMAN (Garden Parties)", "Gelar pesta otomatis di petak dengan Taman Festival maksimal", "autoParty", T.Lime)
+		F.addSwitchRow(pAuto, 28, "AUTO PENGUMUMAN (Sapa/Bersih/KerjaBakti)", "Kirim pengumuman kost otomatis tiap 45 detik", "autoAnnounce", T.Amber)
+		F.addSwitchRow(pAuto, 29, "AUTO KEJAR MALING (Pathfinding + Catch)", "Jalan kaki kejar maling otomatis & tangkap saat <= 15 stud", "autoChaseThief", T.Red)
+		F.addSwitchRow(pAuto, 30, "AUTO UPGRADE KAMAR (ROI Tercepat)", "Upgrade kamar terisi payback tercepat, hormati Reserve Cash & Spend Limit", "autoUpgradeRooms", T.Green)
+		F.addSwitchRow(pAuto, 31, "AUTO FASILITAS, PARKIR, TAMAN & CUCI", "Beli fasilitas & naikkan level Parkiran/Taman/Area Cuci otomatis", "autoEstate", T.Cyan)
+		F.addSwitchRow(pAuto, 32, "AUTO BANGUN KAMAR / LANTAI / BALKON / PETAK", "Ekspansi penuh: Open -> Floor -> Balcony -> BuyLot otomatis", "autoExpandBuild", T.Lime)
+		F.addSwitchRow(pAuto, 33, "AUTO REKRUT STAF (Sesuai Jumlah Petak)", "Rekrut staf otomatis sampai 1 per petak (hormati batas gaji)", "autoStaff", T.Amber)
+		F.addSwitchRow(pAuto, 34, "TASK ESP MARKERS (3D Billboard)", "Tandai 3D kamar Rusak/Tagih, Sampah, Paket, Bin, Maling & Calon", "taskEsp", T.Cyan)
+		F.addSwitchRow(pAuto, 35, "ANTI-AFK (DEFAULT ON)", "Cegah kick idle 20 menit Roblox via VirtualUser", "antiAfk", T.Green)
+		F.addSwitchRow(pAuto, 36, "AUTO STOP DI TARGET CASH", "Jeda auto farm v5 otomatis saat Kas >= Target Cash", "stopAtTargetCash", T.Amber)
+		F.addSwitchRow(pAuto, 37, "DISPLAY CASH (VISUAL OVERRIDE)", "Ubah tampilan angka Kas di layar lokal saja (client-side)", "visualCashOn", T.Cyan)
+
+		-- Input Card: Target Cash, Reserve Cash, Spend Limit, Display Cash
+		local inpCard = makeCard(pAuto, { LayoutOrder = 38, Size = UDim2.new(1, 0, 0, 126) })
+		New("TextLabel", {
+			Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBlack, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = T.Lime, Text = "PENGATURAN KAS (TARGET / RESERVE / LIMIT / VISUAL):", Parent = inpCard,
+		})
+		local fields = {
+			{ lbl = "Target Cash",  key = "targetCash",       y = 22 },
+			{ lbl = "Reserve Cash", key = "reserveCash",      y = 46 },
+			{ lbl = "Spend Limit",  key = "spendLimit",       y = 70 },
+			{ lbl = "Visual Cash",  key = "visualCashAmount", y = 94 },
+		}
+		for _, fd in ipairs(fields) do
+			New("TextLabel", {
+				Position = UDim2.fromOffset(10, fd.y + 3), Size = UDim2.fromOffset(92, 16), BackgroundTransparency = 1,
+				Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
+				TextColor3 = T.Text, Text = fd.lbl .. ":", Parent = inpCard,
+			})
+			local tb = New("TextBox", {
+				Position = UDim2.fromOffset(106, fd.y), Size = UDim2.new(1, -116, 0, 20),
+				BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBold,
+				TextSize = 9, TextColor3 = T.Text, ClearTextOnFocus = false,
+				Text = tostring(C[fd.key] or 0), Parent = inpCard,
+			}, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+			tb.FocusLost:Connect(function()
+				local n = tonumber((tb.Text or ""):gsub("[^%d]", "")) or 0
+				C[fd.key] = n
+				tb.Text = tostring(n)
+				if F.saveConfig then F.saveConfig() end
+			end)
+		end
+
+		-- Upgrade Item Filter + Staff Manager + Theme (1-9) + Skip Tutorial
+		local mgrCard = makeCard(pAuto, { LayoutOrder = 39, Size = UDim2.new(1, 0, 0, 152) })
+		New("TextLabel", {
+			Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBlack, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = T.Cyan, Text = "MANAJER STAF, FILTER UPGRADE, TEMA (1-9) & SKIP TUTORIAL:", Parent = mgrCard,
+		})
+
+		local itemBtn = New("TextButton", {
+			Position = UDim2.fromOffset(10, 23), Size = UDim2.new(0.5, -13, 0, 24),
+			BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBold,
+			TextSize = 9, TextColor3 = T.Text, Text = "Item Upgrade: " .. tostring(C.upgradeItemFilter), Parent = mgrCard,
+		}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+		local itemOpts = { "All", "Kasur", "Lemari", "Meja", "Pendingin", "Mandi", "Interior", "Eksterior" }
+		bindClick(itemBtn, function()
+			local idx = table.find(itemOpts, C.upgradeItemFilter) or 1
+			C.upgradeItemFilter = itemOpts[(idx % #itemOpts) + 1]
+			itemBtn.Text = "Item Upgrade: " .. C.upgradeItemFilter
+			if F.saveConfig then F.saveConfig() end
+		end)
+
+		local skipBtn = New("TextButton", {
+			Position = UDim2.new(0.5, 3, 0, 23), Size = UDim2.new(0.5, -13, 0, 24),
+			BackgroundColor3 = T.Amber, BorderSizePixel = 0, Font = Enum.Font.GothamBlack,
+			TextSize = 9, TextColor3 = T.Ink, Text = "SKIP TUTORIAL", Parent = mgrCard,
+		}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+		bindClick(skipBtn, function()
+			local okS = v5Invoke("Errand", { Do = "Skip" })
+			F.notify("Skip Tutorial", okS and "Tutorial dilewati!" or "Tutorial sudah selesai / ditolak.", 3)
+		end)
+
+		local staffOpts = { "Penjaga", "Tukang", "Resepsionis", "Satpam", "Kebersihan" }
+		local staffSelBtn = New("TextButton", {
+			Position = UDim2.fromOffset(10, 53), Size = UDim2.new(0.36, -8, 0, 24),
+			BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBold,
+			TextSize = 9, TextColor3 = T.Text, Text = "Staf: " .. tostring(C.selectedStaff), Parent = mgrCard,
+		}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+		bindClick(staffSelBtn, function()
+			local idx = table.find(staffOpts, C.selectedStaff) or 1
+			C.selectedStaff = staffOpts[(idx % #staffOpts) + 1]
+			staffSelBtn.Text = "Staf: " .. C.selectedStaff
+		end)
+
+		local hireBtn = New("TextButton", {
+			Position = UDim2.new(0.36, 4, 0, 53), Size = UDim2.new(0.32, -8, 0, 24),
+			BackgroundColor3 = T.Green, BorderSizePixel = 0, Font = Enum.Font.GothamBlack,
+			TextSize = 9, TextColor3 = T.Ink, Text = "REKRUT", Parent = mgrCard,
+		}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+		bindClick(hireBtn, function()
+			local r = v5Invoke("Staff", { Key = C.selectedStaff, Hire = true })
+			F.notify("Rekrut Staf", r and ("Berhasil rekrut " .. C.selectedStaff) or "Gagal rekrut (cek kas/batas petak).", 3)
+		end)
+
+		local togStaffBtn = New("TextButton", {
+			Position = UDim2.new(0.68, 4, 0, 53), Size = UDim2.new(0.32, -14, 0, 24),
+			BackgroundColor3 = T.Cyan, BorderSizePixel = 0, Font = Enum.Font.GothamBlack,
+			TextSize = 9, TextColor3 = T.Ink, Text = "AKTIF/LIBUR", Parent = mgrCard,
+		}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+		bindClick(togStaffBtn, function()
+			local r = v5Invoke("Staff", { Key = C.selectedStaff })
+			F.notify("Status Staf", r and ("Toggle status " .. C.selectedStaff .. " berhasil!") or "Belum punya staf ini.", 3)
+		end)
+
+		New("TextLabel", {
+			Position = UDim2.fromOffset(10, 84), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = T.Muted, Text = "TEMA BANGUNAN KOST (1–9) — KLIK LANGSUNG TERAPKAN:", Parent = mgrCard,
+		})
+		local thRow = New("Frame", {
+			Position = UDim2.fromOffset(10, 102), Size = UDim2.new(1, -20, 0, 24), BackgroundTransparency = 1, Parent = mgrCard,
+		}, { New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4) }) })
+		for tNum = 1, 9 do
+			local tb = New("TextButton", {
+				Size = UDim2.new(1 / 9, -4, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0,
+				Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Text, Text = tostring(tNum), Parent = thRow,
+			}, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+			bindClick(tb, function()
+				C.selectedTheme = tNum
+				local okT = v5Invoke("Theme", { Theme = tNum })
+				F.notify("Tema Kost", okT and ("Tema #" .. tNum .. " diterapkan!") or ("Gagal ubah ke Tema #" .. tNum), 3)
+			end)
+		end
+
+		local tpMalingBtn = New("TextButton", {
+			Position = UDim2.fromOffset(10, 130), Size = UDim2.new(1, -20, 0, 18),
+			BackgroundColor3 = T.Red, BorderSizePixel = 0, Font = Enum.Font.GothamBlack,
+			TextSize = 9, TextColor3 = T.Ink, Text = "TP LANGSUNG KE MALING + TANGKAP", Parent = mgrCard,
+		}, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+		bindClick(tpMalingBtn, F.tpToThief)
+	end
+
+	-- Cleanup hook
+	F.v5Cleanup = function()
+		v5ClearEsp()
+		v5RestoreCash()
+	end
+end
+
 function F.destroy()
 	ST.alive = false
 	F.vimSafeRelease(true)
@@ -5264,8 +6289,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v4.4 aktif — Fix PayCash (FOTOKOPI->Uang kurang / Bersih->Menerima Uang via VIM anti-lockup) + Auto TP Tempat Limbah (Dump)!")
-F.notify("AXAHUB — Simulator Bos Kos v4.4", "Aktif! Auto PayCash (Uang kurang / Menerima Uang) + Auto TP Tempat Limbah.", 4)
+F.pushLog("BosKos Hub v5.0 aktif — Fix PayCash (FOTOKOPI->Uang kurang / Bersih->Menerima Uang via VIM anti-lockup) + Auto TP Tempat Limbah (Dump)!")
+F.notify("AXAHUB — Simulator Bos Kos v5.0", "Aktif! Auto PayCash (Uang kurang / Menerima Uang) + Auto TP Tempat Limbah.", 4)
 
 do
 	local lastRefresh = 0
