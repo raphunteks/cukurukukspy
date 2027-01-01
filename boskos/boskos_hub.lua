@@ -1,11 +1,11 @@
 --==========================================================
---  boskos_hub.lua (v4.0 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v4.1 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + BK_GuiDump 2.txt + AssetLayout.ktp_dasar + liveState + Client.Main):
---    + AUTO SENTER UV KTP & AUTO-CENTANG 'SINAR UV' v4.0 (100% GROUND-TRUTH BK_GuiDump 2.txt!):
---        1) Otomatis klik tombol Senter UV (`senter_uv` / ImageId `81440968836627`) saat CheckScreen dibuka agar Lensa UV (`Lens`) menyala & mengecek `ktp_uv_palsu` (`85916799400515`) vs `ktp_uv_asli` (`77498878360819`)!
---        2) Jika terdeteksi FOTOKOPI -> langsung auto-centang tombol 'Sinar UV' di daftar 'Tandai yang janggal' + cache hasil UV (tampil status [UV: FOTOKOPI] / [UV: ASLI] di banner, lalu matikan senter kembali agar teks KTP tetap terbaca bersih!).
---    + TAB OTOMASI 9 TOGGLE RAPI + FIX KUITANSI ANTI MACET MANUAL + FIX FOTOKOPI PAYCASH + FIX GESEK KARTU 2X + PANEL BOS BOLEH TERBUKA + NATIVE MOBILE TOUCH + MULTI-LOT TP O(1)
+--    + AUTO TP CALON PENGHUNI & BUKA KTP v4.1 (DEFAULT ON di Toggle #3: AUTO TP MENAGIH, REPAIR & CALON):
+--        1) Saat `srvState.Waiting` aktif & ada kamar kosong (dan tidak ada layar Bayar/KTP/Repair buka), otomatis TP tepat ke gerbang/Calon Penghuni + picu prompt 'Selamat datang / Calon penghuni' -> buka CheckScreen KTP!
+--        2) Begitu CheckScreen terbuka, Auto Senter UV v4.0 + Scanner KTP 6/7 langsung memindai & auto-centang otomatis!
+--    + AUTO SENTER UV KTP + TAB OTOMASI 9 TOGGLE RAPI + FIX KUITANSI ANTI MACET MANUAL + FIX FOTOKOPI PAYCASH + FIX GESEK KARTU 2X + PANEL BOS BOLEH TERBUKA + MULTI-LOT TP O(1)
 --==========================================================
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -40,8 +40,9 @@ local C = {
 	autoSkipReceiptCutscene = true,      -- Sub-flag: otomatis klik "Cap Lunas"/"Topi Pelunasan" -> "SELESAI" di Receipt & "LEWATI" di Cutscene!
 	autoMinigameRepair      = true,      -- MASTER DEFAULT ON: otomatis selesaikan semua 8 minigame RepairScreen + autoRepair
 	autoRepair              = true,      -- Sub-flag: otomatis perbaiki kamar rusak (Auto-TP pintu + RepairStart -> >=1.25s -> Repair)
-	autoTpAction            = true,      -- MASTER DEFAULT ON: otomatis TP ke depan pintu (Repair, Tagih, Sampah, Evict) lalu kembali aman
+	autoTpAction            = true,      -- MASTER DEFAULT ON: otomatis TP ke depan pintu (Repair, Tagih, Calon Penghuni, Sampah, Evict) lalu kembali aman
 	autoTpTagih             = true,      -- Sub-flag: otomatis TP terstruktur ke kamar TAGIH + picu prompt "Tagih"
+	autoTpApplicant         = true,      -- Sub-flag: otomatis TP ke Calon Penghuni di gerbang + buka CheckScreen KTP!
 	scamDetector            = true,      -- Sub-flag: Passive read-only HUD Scanner di PayScreen & CheckScreen (0 remote)
 	autoPrompt         = false,
 	autoTpTrash        = false,
@@ -173,6 +174,7 @@ local ST = {
 	lastScamScan       = 0,
 	lastPerbaikiFire   = 0,
 	lastTagihStep      = 0,
+	lastApplicantStep  = 0,
 	lastModalOpen      = false,
 	lastModalClosedAt  = 0,
 	repairScreenAt     = 0,
@@ -386,6 +388,7 @@ function F.loadConfig()
 	C.scamDetector            = C.autoMinigameTagih
 	C.autoRepair              = C.autoMinigameRepair
 	C.autoTpTagih             = C.autoTpAction
+	C.autoTpApplicant         = C.autoTpAction
 	-- 6 toggle aksi manual mulai OFF saat reload demi keamanan
 	C.autoPrompt = false; C.autoTpTrash = false; C.autoBuyRoom = false
 	C.autoClean = false; C.autoHangout = false
@@ -1378,6 +1381,94 @@ function F.tpAndTagihNext()
 	end
 	F.notify("Tagih Sewa", "Tidak ada kamar jatuh tempo saat ini!", 2.5)
 	return false
+end
+
+function F.hasEmptyRoom(st)
+	if type(st) ~= "table" or type(st.Rooms) ~= "table" then return true end
+	for _, rm in pairs(st.Rooms) do
+		if type(rm) == "table" and type(rm.Tenant) ~= "table" then return true end
+	end
+	return false
+end
+
+function F.findApplicantPrompt(maxDist)
+	local root = F.getRootPart()
+	local rPos = root and root.Position or nil
+	local gatePos = F.plotLocalToWorld((ST.cfgLayout and ST.cfgLayout.Gate) or FALLBACK_LAYOUT.Gate)
+	local best, bestDist = nil, maxDist or 24
+	local fb, fbDist = nil, 11
+	local function checkPrompt(p)
+		if not (p and p.Parent and p:IsA("ProximityPrompt")) then return end
+		local okE, en = pcall(function() return p.Enabled end)
+		if not (okE and en) then return end
+		local actLo = string.lower(tostring(select(2, pcall(function() return p.ActionText end)) or ""))
+		local objLo = string.lower(tostring(select(2, pcall(function() return p.ObjectText end)) or ""))
+		if string.find(actLo, "bangun", 1, true) or string.find(actLo, "upgrade", 1, true)
+			or string.find(actLo, "gabung", 1, true) or string.find(actLo, "buang", 1, true)
+			or string.find(actLo, "sampah", 1, true) or string.find(actLo, "tagih", 1, true)
+			or string.find(actLo, "perbaiki", 1, true) then
+			return
+		end
+		local pos = F.getPromptWorldPos(p)
+		if not pos then return end
+		local d = rPos and (pos - rPos).Magnitude or 0
+		local isApplicant = string.find(objLo, "calon", 1, true) or string.find(objLo, "penghuni", 1, true)
+			or string.find(objLo, "tamu", 1, true) or string.find(objLo, "applicant", 1, true)
+			or string.find(objLo, "pelamar", 1, true) or string.find(actLo, "selamat", 1, true)
+			or string.find(actLo, "sambut", 1, true) or string.find(actLo, "temui", 1, true)
+			or string.find(actLo, "welcome", 1, true) or string.find(actLo, "greet", 1, true)
+			or string.find(actLo, "cek ktp", 1, true)
+		if isApplicant and d <= bestDist then
+			best, bestDist = p, d
+		elseif gatePos and F.isWaitingActive(ST.srvState) then
+			local dg = (pos - gatePos).Magnitude
+			if dg <= fbDist then fb, fbDist = p, dg end
+		end
+	end
+	local kp = workspace:FindFirstChild("KostPrompts")
+	if kp then
+		for _, ch in ipairs(kp:GetChildren()) do
+			local pr = ch:IsA("ProximityPrompt") and ch or ch:FindFirstChildOfClass("ProximityPrompt")
+			if pr then checkPrompt(pr) end
+		end
+	end
+	for p in pairs(ST.promptSet) do checkPrompt(p) end
+	return best or fb, best and bestDist or fbDist
+end
+
+function F.tpAndOpenApplicant()
+	if F.isManualModalOpen() or F.getOpenRepairScreen() then return false end
+	-- Jika prompt Calon Penghuni sudah terlihat -> TP tepat di depannya; jika belum -> TP ke Gate plot!
+	local prePr = F.findApplicantPrompt(180)
+	local prePos = prePr and F.getPromptWorldPos(prePr) or nil
+	local okTp
+	if prePos then
+		okTp = F.teleportTo(prePos + Vector3.new(0, 1.5, 3), "Calon Penghuni")
+	else
+		okTp = F.teleportPlotSpot("Gate", "Gerbang (Calon Penghuni)")
+	end
+	if not okTp then return false end
+	task.spawn(function()
+		if not HAS_FIREPROMPT then
+			F.notify("Calon Penghuni", "Sudah TP ke Calon Penghuni! Tap 'Selamat datang' untuk cek KTP.", 2.5)
+			return
+		end
+		local delays = { 0.30, 0.38, 0.42, 0.45 }
+		for _, w in ipairs(delays) do
+			task.wait(w)
+			if not ST.alive or F.isManualModalOpen() or F.getOpenRepairScreen() then return end
+			local pr = F.findApplicantPrompt(24)
+			if pr then
+				if pcall(fireproximityprompt, pr) then
+					ST.promptFired += 1
+					F.pushLog("Auto Calon Penghuni -> Prompt 'Selamat datang' diklik (Buka KTP)!")
+					return
+				end
+			end
+		end
+		F.pushLog("Auto TP Calon Penghuni selesai (prompt belum muncul / sudah dilayani resepsionis).")
+	end)
+	return true
 end
 
 function F.getMinRepairWait()
@@ -3199,7 +3290,7 @@ end
 
 function F.stepRemoteAutomations(now)
 	if not ST.alive or ST.rpcBusy then return end
-	if not (C.autoMinigameRepair or C.autoClean or C.autoRepair or C.autoEvict or C.autoCatch or C.autoHangout or C.autoBuyRoom or C.autoTpTagih) then return end
+	if not (C.autoMinigameRepair or C.autoClean or C.autoRepair or C.autoEvict or C.autoCatch or C.autoHangout or C.autoBuyRoom or C.autoTpTagih or C.autoTpApplicant) then return end
 	if (now - ST.lastRpcStep) < 0.85 then return end
 	ST.lastRpcStep = now
 	ST.rpcBusy = true
@@ -3348,6 +3439,15 @@ function F.stepRemoteAutomations(now)
 						return
 					end
 				end
+			end
+
+			-- 8. Auto TP ke Calon Penghuni di Gerbang & Buka KTP (CheckScreen -> langsung dipindai Auto Senter UV + KTP 6/7!)
+			if C.autoTpApplicant and C.autoTpAction and F.isWaitingActive(st) and F.hasEmptyRoom(st)
+				and not F.isManualModalOpen() and not F.getOpenRepairScreen()
+				and (os.clock() - ST.lastModalClosedAt) >= 1.6 and (os.clock() - ST.lastApplicantStep) >= 8.0 then
+				ST.lastApplicantStep = os.clock()
+				F.tpAndOpenApplicant()
+				return
 			end
 		end)
 		ST.rpcBusy = false
@@ -3915,7 +4015,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v4.0 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v4.1 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -4261,10 +4361,10 @@ function F.buildAutoTab(pAuto)
 		{ "autoRepair" }
 	)
 	F.addSwitchRow(
-		pAuto, 5, "AUTO TP MENAGIH & REPAIR (DEFAULT ON)",
-		"Auto-TP terstruktur Lahan->Lantai->Kamar untuk Tagih Sewa, Repair, Sampah & Evict lalu kembali aman",
+		pAuto, 5, "AUTO TP MENAGIH, REPAIR & CALON (DEFAULT ON)",
+		"Auto-TP terstruktur untuk Tagih Sewa, Repair, Sampah, Evict & Sambut Calon Penghuni (Buka KTP)",
 		"autoTpAction", T.Lime, nil,
-		{ "autoTpTagih" }
+		{ "autoTpTagih", "autoTpApplicant" }
 	)
 	F.addSwitchRow(pAuto, 6, "AUTO BUY KAMAR KOS (Open)", "Otomatis buka kamar baru di Lot terpilih saat Cash cukup & tukang kosong", "autoBuyRoom", T.Lime)
 	F.addSwitchRow(
@@ -4440,7 +4540,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v4.0", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v4.1", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -4643,8 +4743,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v4.0 aktif — Auto Senter UV KTP ('senter_uv' -> deteksi 'ktp_uv_palsu'/'ktp_uv_asli' -> auto-centang 'Sinar UV') + Tab Otomasi 9 Toggle!")
-F.notify("AXAHUB — Simulator Bos Kos v4.0", "Aktif! Auto Senter UV KTP & Auto-Centang 'Sinar UV' aktif otomatis.", 4)
+F.pushLog("BosKos Hub v4.1 aktif — Auto TP Calon Penghuni & Buka KTP (DEFAULT ON di Toggle #3) + Auto Senter UV KTP + Tab Otomasi 9 Toggle!")
+F.notify("AXAHUB — Simulator Bos Kos v4.1", "Aktif! Auto TP Menagih, Repair & Calon Penghuni (Buka KTP) + Auto Senter UV aktif.", 4)
 
 do
 	local lastRefresh = 0
