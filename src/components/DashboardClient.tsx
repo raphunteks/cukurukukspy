@@ -13,12 +13,14 @@ import {
   Radio,
   RefreshCw,
   Search,
+  Shield,
   Trash2,
   WrapText,
   X,
   Activity,
 } from "lucide-react";
 import type { CaptureEntry, EntryType } from "@/lib/types";
+import ObfuscatorPanel from "@/components/ObfuscatorPanel";
 import {
   formatBytes,
   formatFullTimestamp,
@@ -72,6 +74,9 @@ export default function DashboardClient({ initialEntries }: Props) {
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [connectOpen, setConnectOpen] = useState(false);
   const [originUrl, setOriginUrl] = useState("https://your-app.vercel.app");
+  const [activeView, setActiveView] = useState<"inspector" | "obfuscator">("inspector");
+  const [obfSeedCode, setObfSeedCode] = useState("");
+  const [obfSeedName, setObfSeedName] = useState("script.lua");
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -221,6 +226,33 @@ export default function DashboardClient({ initialEntries }: Props) {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2">
+            <div className="inline-flex items-center rounded-xl border border-[var(--border)] bg-[var(--surface)] p-0.5">
+              <button
+                type="button"
+                onClick={() => setActiveView("inspector")}
+                className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-lg px-2.5 sm:px-3 text-xs font-bold transition-colors ${
+                  activeView === "inspector"
+                    ? "bg-[var(--surface-elevated)] text-[var(--accent)]"
+                    : "text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                }`}
+              >
+                <Code2 className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">Inspector</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView("obfuscator")}
+                className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-lg px-2.5 sm:px-3 text-xs font-bold transition-colors ${
+                  activeView === "obfuscator"
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                }`}
+              >
+                <Shield className="h-3.5 w-3.5" />
+                <span>OBF</span>
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => setIsLive((v) => !v)}
@@ -257,6 +289,7 @@ export default function DashboardClient({ initialEntries }: Props) {
         </div>
 
         {/* Horizontal Map Pills & Quick Filters */}
+        {activeView === "inspector" && (
         <div className="border-t border-[var(--border)] bg-[oklch(0.145_0.014_258/0.7)]">
           <div className="mx-auto max-w-[1600px] px-3 sm:px-6 py-2.5 flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
             <div className="flex items-center gap-1.5 overflow-x-auto thin-scroll pb-0.5">
@@ -319,9 +352,12 @@ export default function DashboardClient({ initialEntries }: Props) {
             </div>
           </div>
         </div>
+        )}
       </header>
 
-      {/* Main Responsive Split Workstation */}
+      {activeView === "obfuscator" ? (
+        <ObfuscatorPanel initialCode={obfSeedCode} initialFilename={obfSeedName} />
+      ) : (
       <main className="mx-auto w-full max-w-[1600px] flex-1 grid grid-cols-1 lg:grid-cols-[410px_minmax(0,1fr)] gap-0 lg:gap-5 px-3 sm:px-6 py-4">
         {/* Left Feed: Grouped by Day + Date */}
         <section className="flex flex-col gap-3 min-w-0">
@@ -545,6 +581,21 @@ export default function DashboardClient({ initialEntries }: Props) {
 
                   <button
                     type="button"
+                    onClick={() => {
+                      const safe = `${activeEntry.mapName}_${activeEntry.title}`.replace(/[^a-zA-Z0-9_-]+/g, "_");
+                      setObfSeedCode(activeEntry.code);
+                      setObfSeedName(`${safe}.lua`);
+                      setMobileSheetOpen(false);
+                      setActiveView("obfuscator");
+                    }}
+                    className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[var(--accent)] bg-[var(--accent-soft)] px-3.5 text-xs font-bold text-[var(--accent)] hover:brightness-110"
+                  >
+                    <Shield className="h-4 w-4" />
+                    Obfuscate
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setWrapLines((w) => !w)}
                     className={`min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold ${
                       wrapLines
@@ -602,6 +653,7 @@ export default function DashboardClient({ initialEntries }: Props) {
           )}
         </section>
       </main>
+      )}
 
       {/* Connect RBX Modal */}
       <AnimatePresence>
