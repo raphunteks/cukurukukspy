@@ -889,15 +889,20 @@ function F.roomLabel(roomId)
 	return string.char(64 + math.clamp(lot, 2, 26)) .. tostring(loc)
 end
 
--- Offset lokal lahan resmi sesuai Client.Main Travel (Shared.KostLayout.offset(lotId))
+-- Offset lokal lahan resmi sesuai Client.Main Travel (Shared.KostLayout.offset(lotId)) + FALLBACK_CELLS 9 Lot
 function F.getLotOffset(lotId)
 	lotId = math.clamp(tonumber(lotId) or 1, 1, 9)
 	if ST.cfgLayout and type(ST.cfgLayout.offset) == "function" then
 		local ok, vec = pcall(ST.cfgLayout.offset, lotId)
 		if ok and typeof(vec) == "Vector3" then return vec end
 	end
-	local cells = ST.cfgLayout and type(ST.cfgLayout.Cells) == "table" and ST.cfgLayout.Cells or nil
-	local cell = cells and (cells[lotId] or cells[tostring(lotId)]) or nil
+	local fallbackCells = {
+		[1] = { 0, 0 }, [2] = { -1, 0 }, [3] = { 1, 0 },
+		[4] = { 0, 1 }, [5] = { -1, 1 }, [6] = { 1, 1 },
+		[7] = { 0, 2 }, [8] = { -1, 2 }, [9] = { 1, 2 },
+	}
+	local cells = (ST.cfgLayout and type(ST.cfgLayout.Cells) == "table") and ST.cfgLayout.Cells or fallbackCells
+	local cell = cells[lotId] or cells[tostring(lotId)] or fallbackCells[lotId]
 	local cx = tonumber(cell and (cell[1] or cell["1"])) or 0
 	local cz = tonumber(cell and (cell[2] or cell["2"])) or 0
 	local px = (ST.cfgLayout and tonumber(ST.cfgLayout.PitchX)) or 102
@@ -905,8 +910,14 @@ function F.getLotOffset(lotId)
 	return Vector3.new(cx * px, 0, cz * pz)
 end
 
+function F.matchesRoomObj(objLo, lblLo)
+	if type(objLo) ~= "string" or type(lblLo) ~= "string" or #lblLo == 0 then return false end
+	local rest = objLo:match("^kamar%s+" .. lblLo:gsub("([^%w])", "%%%1") .. "(.*)$")
+	return rest ~= nil and (rest == "" or rest:sub(1, 1):match("%D") ~= nil)
+end
+
 function F.teleportToLot(lotId)
-	local snap = ST.lastSnapshot or F.readMyKostSnapshot()
+	local snap = (ST.lastSnapshot and ST.lastSnapshot.origin) and ST.lastSnapshot or F.readMyKostSnapshot()
 	if not (snap and snap.origin) then F.notify("Teleport", "Plot belum terdeteksi.", 2.5); return false end
 	local lotNames = (ST.cfgLayout and type(ST.cfgLayout.LotNames) == "table") and ST.cfgLayout.LotNames or {}
 	local nm = lotNames[lotId] or lotNames[tostring(lotId)] or ("Lot " .. tostring(lotId))
@@ -989,7 +1000,6 @@ function F.getRoomStandPos(roomId)
 	local rid = tonumber(roomId) or 1
 	local lotId, locId = F.splitRoomId(rid)
 	local rLbl = string.lower(F.roomLabel(rid))
-	local patLbl = "^kamar%s+" .. rLbl:gsub("([^%w])", "%%%1") .. "(%D|$)"
 
 	-- Prioritas 1: Prompt resmi depan pintu di Workspace.KostPrompts (flat GetChildren -> FindFirstChildOfClass, ZERO GetDescendants!)
 	local kp = workspace:FindFirstChild("KostPrompts")
@@ -998,7 +1008,7 @@ function F.getRoomStandPos(roomId)
 			local pr = ch:IsA("ProximityPrompt") and ch or ch:FindFirstChildOfClass("ProximityPrompt")
 			if pr then
 				local okO, objTxt = pcall(function() return tostring(pr.ObjectText or "") end)
-				if okO and string.find(string.lower(objTxt), patLbl) then
+				if okO and F.matchesRoomObj(string.lower(objTxt), rLbl) then
 					local pPos = F.getPromptWorldPos(pr)
 					if pPos then return pPos end
 				end
@@ -1006,33 +1016,30 @@ function F.getRoomStandPos(roomId)
 		end
 	end
 
-	-- Prioritas 2: O(1) FindFirstChild langsung di Workspace.Estate ("Plot<N>_<LotId>_<LocalSlot>" -> Door & lantai koridor!)
-	local snap = ST.lastSnapshot or F.readMyKostSnapshot()
-	local plotName = snap and snap.plotName or S.LocalPlayer:GetAttribute("Plot")
+	-- Prioritas 2: O(1) FindFirstChild langsung di Workspace.Estate ("Plot<N>_<LotId>_<LocalSlot>" -> koridor & Door!)
+	local snap = (ST.lastSnapshot and ST.lastSnapshot.origin) and ST.lastSnapshot or F.readMyKostSnapshot()
+	local plotName = (snap and snap.plotName) or S.LocalPlayer:GetAttribute("Plot")
 	local estate = workspace:FindFirstChild("Estate")
 	if estate and type(plotName) == "string" then
 		local rmModel = estate:FindFirstChild(("%s_%d_%d"):format(plotName, lotId, locId))
 		if rmModel then
 			local door = rmModel:FindFirstChild("Door")
-			if door and door:IsA("BasePart") then
-				-- Cari lantai koridor terdekat (direct child Part tipis dengan lebar >= 10) agar berdiri tepat di koridor depan pintu!
-				local corrPos = nil
-				local bestD = math.huge
-				for _, ch in ipairs(rmModel:GetChildren()) do
-					if ch:IsA("BasePart") and ch ~= door and ch.Size.Y <= 1.5 and ch.Size.X >= 10 and ch.Size.Z <= 10 then
-						local d = (ch.Position - door.Position).Magnitude
-						if d < bestD then bestD, corrPos = d, ch.Position end
-					end
+			local hasDoor = (door ~= nil and door:IsA("BasePart"))
+			-- Cari lantai koridor (Part tipis Size.Y<=1.5, X>=10, Z<=10) — berlaku juga untuk kamar kosong/LOD tanpa Door!
+			local corrPos, bestD = nil, math.huge
+			for _, ch in ipairs(rmModel:GetChildren()) do
+				if ch:IsA("BasePart") and ch ~= door and ch.Size.Y <= 1.5 and ch.Size.X >= 10 and ch.Size.Z <= 10 then
+					local d = hasDoor and (ch.Position - door.Position).Magnitude or 0
+					if not corrPos or d < bestD then bestD, corrPos = d, ch.Position end
 				end
-				if corrPos then
-					local standX = door.Position.X + (corrPos.X - door.Position.X) * 0.72
-					return Vector3.new(standX, corrPos.Y + 1.0, door.Position.Z)
-				end
-				return Vector3.new(door.Position.X, door.Position.Y - 3.6, door.Position.Z)
 			end
-			local okP, piv = pcall(function() return rmModel:GetPivot() end)
-			if okP and typeof(piv) == "CFrame" then
-				return piv.Position + Vector3.new(0, 1.5, 0)
+			if hasDoor and corrPos then
+				local standX = door.Position.X + (corrPos.X - door.Position.X) * 0.72
+				return Vector3.new(standX, corrPos.Y + 1.0, door.Position.Z)
+			elseif corrPos then
+				return corrPos + Vector3.new(0, 1.0, 0)
+			elseif hasDoor then
+				return Vector3.new(door.Position.X, door.Position.Y - 3.6, door.Position.Z)
 			end
 		end
 	end
@@ -1247,7 +1254,7 @@ end
 function F.findPromptForRoom(rid, actionKeywords, maxDist)
 	local root = F.getRootPart()
 	local rPos = root and root.Position or nil
-	local pat = rid and ("^kamar%s+" .. string.lower(F.roomLabel(rid)):gsub("([^%w])", "%%%1") .. "(%D|$)") or nil
+	local lblLo = rid and string.lower(F.roomLabel(rid)) or nil
 	local best, bestDist = nil, maxDist or 18
 	local function checkPrompt(p)
 		if not (p and p.Parent and p:IsA("ProximityPrompt")) then return end
@@ -1263,7 +1270,7 @@ function F.findPromptForRoom(rid, actionKeywords, maxDist)
 				if string.find(actLo, kw, 1, true) then kwMatch = true; break end
 			end
 		end
-		local roomMatch = (not pat) or (string.find(objLo, pat) ~= nil)
+		local roomMatch = (not lblLo) or F.matchesRoomObj(objLo, lblLo)
 		if not kwMatch and not roomMatch then return end
 		if type(actionKeywords) == "table" and #actionKeywords > 0 and not kwMatch then return end
 		local pos = F.getPromptWorldPos(p)
