@@ -1,10 +1,12 @@
 --==========================================================
---  boskos_hub.lua (v3.4 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v3.5 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + AssetLayout.ktp_dasar + liveState + Client.Main):
---    + AUTO KUITANSI & SKIP CUTSCENE v3.4 (DEFAULT ON • PURE-GUI): otomatis klik "Cap Lunas"/"Topi Pelunasan" -> "SELESAI" di Receipt + "LEWATI" di Cutscene (tahan AutoLocalize, 0 mouse cursor)!
---    + AUTO TP + TAGIH SEWA (DEFAULT ON • TERSTRUKTUR): otomatis TP rapi Lahan -> Lantai -> Kamar ke tiap kamar TAGIH + 4x retry prompt lintas-lahan + jeda aman selama PayScreen/Receipt/Cutscene!
---    + 100% NATIVE MOBILE TOUCH (SendTouchEvent) + WORLDHUD HARD-LOCK + KTP EXPIRED & AUTO-CHECKLIST 6/7 + AUTO REPAIR PIPA/KUNCI/DIPAN/SINYAL/LAMPU + MULTI-LOT TP O(1) + AUTO QR/TUNAI/KARTU
+--    + AUTO KUITANSI & SKIP CUTSCENE v3.5 (100% FIXED!):
+--        1) Fix tombol ganda Face.Label (kosong) + TextLabel (teks asli) -> baca SEMUA TextLabel di dalam tombol!
+--        2) Fix batas 160 node terpotong 135 frame dekorasi -> scan direct children GuiButton dulu (tanpa batas) + fallback 600 node + fallback Canvas saat WorldHud mati!
+--        3) Auto eskalasi Native Mobile Touch (forceVim=true) pada percobaan ke-2 bila sinyal tombol belum menutup kuitansi!
+--    + AUTO TP + TAGIH SEWA (DEFAULT ON) + 100% NATIVE MOBILE TOUCH (SendTouchEvent) + WORLDHUD HARD-LOCK + KTP 6/7 + REPAIR PIPA/KUNCI/DIPAN + MULTI-LOT TP O(1)
 --==========================================================
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -203,6 +205,8 @@ local ST = {
 	payQrBusy          = false,
 	lastQrTryAt        = 0,
 	lastReceiptTryAt   = 0,
+	lastReceiptBtn     = nil,
+	lastReceiptTxt     = "",
 	payScreenSeenAt    = 0,
 	ktpCheckedScr      = nil,
 	ktpCheckedKeys     = {},
@@ -3178,60 +3182,101 @@ function F.stepAutomation(now)
 	pcall(F.scanActiveChallengeGui, now)
 end
 
--- PURE-GUI AUTO KUITANSI ("Cap Lunas"/"Topi Pelunasan" -> "SELESAI") & AUTO SKIP CUTSCENE ("LEWATI")
+-- Helper universal baca teks tombol (tahan pola JuraganKost: TextButton -> Face -> Label[kosong] + TextLabel[teks asli]!)
+function F.getButtonAllTextUp(btn)
+	local parts = {}
+	if btn:IsA("TextButton") then
+		local t = tostring(select(2, pcall(function() return btn.Text end)) or "")
+		t = t:gsub("^%s+", ""):gsub("%s+$", "")
+		if #t > 0 then table.insert(parts, t) end
+	end
+	local okD, desc = pcall(btn.GetDescendants, btn)
+	if okD and type(desc) == "table" then
+		for i = 1, math.min(#desc, 24) do
+			local sub = desc[i]
+			if sub:IsA("TextLabel") then
+				local t = tostring(select(2, pcall(function() return sub.Text end)) or "")
+				t = t:gsub("^%s+", ""):gsub("%s+$", "")
+				if #t > 0 then table.insert(parts, t) end
+			end
+		end
+	end
+	return string.upper(table.concat(parts, " "))
+end
+
+-- PURE-GUI AUTO KUITANSI ("Cap Lunas"/"Topi Pelunasan" -> "SELESAI") & AUTO SKIP CUTSCENE ("LEWATI") v3.5
 function F.stepReceiptAndCutsceneGui(now)
 	if not C.autoSkipReceiptCutscene or not ST.alive then return end
 	if UI.mainWin and UI.mainWin.Visible then return end
-	if (now - ST.lastReceiptTryAt) < 0.42 then return end
+	if F.isWorldHudVisible() then
+		ST.lastReceiptBtn = nil
+		ST.lastReceiptTxt = ""
+		return
+	end
+	if (now - ST.lastReceiptTryAt) < 0.45 then return end
 
 	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	local jk = pg and pg:FindFirstChild("JuraganKost")
 	if not jk then return end
 
-	local function getBtnTextUp(btn)
-		local txt = ""
-		if btn:IsA("TextButton") then
-			txt = tostring(select(2, pcall(function() return btn.Text end)) or "")
-		end
-		if txt == "" then
-			local lbl = btn:FindFirstChildWhichIsA("TextLabel", true)
-			if lbl then txt = tostring(select(2, pcall(function() return lbl.Text end)) or "") end
-		end
-		return string.upper((txt:gsub("^%s+", ""):gsub("%s+$", "")))
-	end
-
-	local function findAndTapIn(container, keywords, tag)
-		if not (container and F.isDeepVisible(container, jk)) then return false end
-		local okD, desc = pcall(container.GetDescendants, container)
-		if not (okD and type(desc) == "table") then return false end
-		for i = 1, math.min(#desc, 160) do
-			local o = desc[i]
-			if o:IsA("GuiButton") and F.isDeepVisible(o, container) then
-				local up = getBtnTextUp(o)
-				if #up >= 3 and #up <= 32 then
-					for _, kw in ipairs(keywords) do
-						if string.find(up, kw, 1, true) then
-							ST.lastReceiptTryAt = now
-							F.pushLog(("Auto %s: klik '%s'!"):format(tag, up))
-							task.spawn(function() F.tapGuiObj(o, container, false) end)
-							return true
-						end
-					end
-				end
+	local function tryMatchBtn(btn, container, keywords, tag)
+		if not (btn:IsA("GuiButton") and F.isDeepVisible(btn, container)) then return false end
+		local up = F.getButtonAllTextUp(btn)
+		if #up < 3 or #up > 48 then return false end
+		for _, kw in ipairs(keywords) do
+			if string.find(up, kw, 1, true) then
+				ST.lastReceiptTryAt = now
+				-- Jika tombol & teks yang sama masih muncul pada percobaan ke-2 -> pakai Native Mobile Touch (forceVim=true)!
+				local needTouch = (ST.lastReceiptBtn == btn and ST.lastReceiptTxt == up)
+				ST.lastReceiptBtn = btn
+				ST.lastReceiptTxt = up
+				F.pushLog(("Auto %s: klik '%s'%s!"):format(tag, up, needTouch and " (Touch)" or ""))
+				task.spawn(function() F.tapGuiObj(btn, container, needTouch) end)
+				return true
 			end
 		end
 		return false
 	end
 
-	-- 1. Receipt (Kuitansi): Cap Lunas / Topi Pelunasan (AutoLocalize) -> SELESAI
-	local rec = jk:FindFirstChild("Receipt", true)
-	if rec and findAndTapIn(rec, { "CAP", "TOPI", "PELUNASAN", "LUNAS", "STEMPEL", "SELESAI", "DONE", "TUTUP" }, "Kuitansi") then
-		return
+	local function findAndTapIn(container, keywords, tag)
+		if not (container and F.isDeepVisible(container, jk)) then return false end
+		-- 1. Cek direct children GuiButton dulu (langsung lewati ~135 frame dekorasi tanpa batas!)
+		local okC, kids = pcall(container.GetChildren, container)
+		if okC and type(kids) == "table" then
+			for _, ch in ipairs(kids) do
+				if tryMatchBtn(ch, container, keywords, tag) then return true end
+			end
+		end
+		-- 2. Fallback descendants hingga 650 node (anti terpotong 135 frame dekorasi + baris kuitansi!)
+		local okD, desc = pcall(container.GetDescendants, container)
+		if okD and type(desc) == "table" then
+			for i = 1, math.min(#desc, 650) do
+				if tryMatchBtn(desc[i], container, keywords, tag) then return true end
+			end
+		end
+		return false
 	end
+
+	local receiptKw = { "CAP", "TOPI", "PELUNASAN", "LUNAS", "STEMPEL", "SELESAI", "DONE", "TUTUP" }
+	local cutKw     = { "LEWATI", "SKIP" }
+
+	-- 1. Receipt (Kuitansi): Cap Lunas / Topi Pelunasan -> SELESAI
+	local rec = jk:FindFirstChild("Receipt", true)
+	if rec and findAndTapIn(rec, receiptKw, "Kuitansi") then return end
 	-- 2. Cutscene (Penghuni baru masuk): LEWATI / SKIP
 	local cut = jk:FindFirstChild("Cutscene", true)
-	if cut then
-		findAndTapIn(cut, { "LEWATI", "SKIP" }, "Cutscene")
+	if cut and findAndTapIn(cut, cutKw, "Cutscene") then return end
+	-- 3. Fallback Canvas (bila kontainer kuitansi/cutscene bernama lain saat WorldHud mati & bukan Repair/Check!)
+	if not F.getOpenRepairScreen() then
+		local canvas = jk:FindFirstChild("Canvas")
+		if canvas then
+			for _, ch in ipairs(canvas:GetChildren()) do
+				if ch.Name ~= "WorldHud" and ch.Name ~= "PayScreen" and ch.Name ~= "CheckScreen" and ch:IsA("GuiObject") and ch.Visible then
+					if findAndTapIn(ch, receiptKw, "Kuitansi") then return end
+					if findAndTapIn(ch, cutKw, "Cutscene") then return end
+				end
+			end
+		end
 	end
 end
 
@@ -3553,7 +3598,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v3.4 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v3.5 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -4089,7 +4134,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.4", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.5", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -4292,8 +4337,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v3.4 aktif — Auto TP Tagih (DEFAULT ON) + Auto Kuitansi (Topi Pelunasan->SELESAI) + Auto Skip Cutscene (LEWATI) + Native Mobile Touch siap!")
-F.notify("AXAHUB — Simulator Bos Kos v3.4", "Aktif! Auto TP Tagih + Auto Kuitansi/Cutscene + Native Mobile Touch siap.", 4)
+F.pushLog("BosKos Hub v3.5 aktif — Fix Auto Kuitansi ('Cap Lunas'/'Topi Pelunasan'->'SELESAI') & Skip Cutscene (baca semua TextLabel + bebas batas 160 + Touch eskalasi)!")
+F.notify("AXAHUB — Simulator Bos Kos v3.5", "Aktif! Auto Kuitansi (Topi Pelunasan->SELESAI) & Skip Cutscene diperbaiki.", 4)
 
 do
 	local lastRefresh = 0
