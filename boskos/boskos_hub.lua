@@ -1,12 +1,11 @@
 --==========================================================
---  boskos_hub.lua (v4.3 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v4.4 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + BK_GuiDump 2.txt + BK_GuiDump 3.txt + BK_GuiDumpV2.txt + SS GUI):
---    + FIX SALAH TP KOST PLAYER LAIN + 8/8 REPAIR VISUAL SOLVER + KTP 7/7 FULL AUTO (FOTO/CERITA/TERIMA/TOLAK/POPUP) v4.3:
---        1) Anti Salah TP Kost Player Lain: `F.getMyPlotOrigin()` + `F.isPosInMyPlot()` local-space (`Z in [-12..450], |X| <= 158`) di semua TP/Prompt/Trash (Plot1<->Plot2 seberang jalan cuma 36 stud!).
---        2) Fix Regresi Remote Repair/Menagih: async `ST.tpActionUntil` anti-serobot TP, maks 1 kamar rusak per tick, `findNantiButton` dukung `LATER/CLOSE/CANCEL`, `closeRepairScreenCleanly` ZERO 0-arg `c:Fire()`.
---        3) 8/8 Repair Visual Solver Lengkap: fix `USIR KECOA` (deep scan + warna coklat + tap fallback) + tambah `POMPA TOILET` (tarik atas-bawah) + `HUBUNGKAN KABEL` (pasangkan warna kiri->kanan)!
---        4) KTP 7/7 Full Auto: cek ke-7 `Foto` (bandingkan `Portrait` kiri vs `ktp_dasar.foto.Portrait`), fix `Cerita` (27 frasa fallback + jeda 1.15s + VIM anti-lockup), Auto-`TOLAK`/`TERIMA`, & Auto-klik `KEMBALI KE KOST` / `MENAGIH SEWA`!
+--    + FIX PAYCASH ('UANG KURANG' / 'MENERIMA UANG') & AUTO TP TEMPAT LIMBAH (Dump) v4.4:
+--        1) Fix PayCash: jika terdeteksi `uang_uv_palsu` / `FOTOKOPI` / `ST.payScamDetected` atau uang kurang -> langsung klik 'Uang kurang' via `F.vimSafeClickBtn` (ZERO 0-arg `c:Fire()`, retry 4x sampai layar tutup!); jika 0 FOTOKOPI & uang cukup -> langsung klik 'Menerima Uang'!
+--        2) Auto Sapu Sampah + TP Plot & Tempat Limbah (`Shared.KostLayout.Dump = (24,0,-4)`): otomatis TP ke Tempat Limbah saat membawa sampah (`Errands.Carry.Kind == "Trash"`) / bak penuh (`Errands.Dump`) + TP ke Bin Kamar penuh (`Errands.Bins`) + tombol 'Tempat Limbah' di KOSTLAYOUT RESMI!
+--    + ANTI SALAH TP PLOT + 8/8 REPAIR VISUAL SOLVER + KTP 7/7 FULL AUTO (FOTO/CERITA/TERIMA/TOLAK/POPUP) + TAB OTOMASI 9 TOGGLE RAPI
 --==========================================================
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -207,7 +206,9 @@ local ST = {
 	payCardBusy        = false,
 	payCashBusy        = false,
 	lastCashTryAt      = 0,
-	payCashDoneScr     = nil,
+	payCashSweptScr    = nil,
+	payCashTries       = 0,
+	payCashLastClick   = 0,
 	payQrBusy          = false,
 	lastQrTryAt        = 0,
 	lastReceiptTryAt   = 0,
@@ -2754,7 +2755,7 @@ function F.stepPayCardGui(now)
 	end)
 end
 
--- PURE-GUI AUTO UANG TUNAI (Gbr 2: Sorot tiap lembar, ketuk FOTOKOPI, hitung asli vs Harus dibayar -> klik Uang kurang / Menerima Uang!)
+-- PURE-GUI AUTO UANG TUNAI v4.4: Deteksi FOTOKOPI / uang_uv_palsu -> langsung klik 'Uang kurang'; 0 FOTOKOPI & cukup -> langsung klik 'Menerima Uang' (ZERO 0-arg c:Fire()!)
 function F.inspectPayCashUi(ps)
 	local imgCfg = ST.cfgImages or {}
 	local id100 = tostring(imgCfg.uang_100rb or 133837601920552)
@@ -2766,12 +2767,19 @@ function F.inspectPayCashUi(ps)
 	local okD, desc = pcall(ps.GetDescendants, ps)
 	if not (okD and type(desc) == "table") then return nil end
 
-	for i = 1, math.min(#desc, 400) do
+	for i = 1, math.min(#desc, 680) do
 		local o = desc[i]
 		if o:IsA("ImageLabel") or o:IsA("ImageButton") then
 			local img = tostring(select(2, pcall(function() return o.Image end)) or "")
 			if img:match("(%d+)") == idFakeUv then table.insert(fakeRects, o) end
-		elseif o:IsA("TextButton") or o:IsA("TextLabel") then
+		elseif o:IsA("GuiButton") and F.isDeepVisible(o, ps) then
+			local btnUp = F.getButtonAllTextUp(o)
+			if string.find(btnUp, "MENERIMA UANG", 1, true) or string.find(btnUp, "TERIMA UANG", 1, true) or btnUp == "ACCEPT" then
+				acceptBtn = o
+			elseif string.find(btnUp, "UANG KURANG", 1, true) or btnUp == "KURANG" or btnUp == "SHORT" then
+				rejectBtn = o
+			end
+		elseif o:IsA("TextLabel") then
 			local txt = tostring(select(2, pcall(function() return o.Text end)) or "")
 			local up = string.upper(txt)
 			if string.find(up, "FOTOKOPI", 1, true) and #up <= 24
@@ -2782,10 +2790,10 @@ function F.inspectPayCashUi(ps)
 			end
 			if F.isDeepVisible(o, ps) then
 				if string.find(up, "UANG TUNAI", 1, true) then hasTitle = true end
-				if string.find(up, "MENERIMA UANG", 1, true) then
-					acceptBtn = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
-				elseif string.find(up, "UANG KURANG", 1, true) then
-					rejectBtn = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
+				if not acceptBtn and (string.find(up, "MENERIMA UANG", 1, true) or string.find(up, "TERIMA UANG", 1, true)) then
+					acceptBtn = o:FindFirstAncestorWhichIsA("GuiButton")
+				elseif not rejectBtn and string.find(up, "UANG KURANG", 1, true) then
+					rejectBtn = o:FindFirstAncestorWhichIsA("GuiButton")
 				elseif string.find(up, "RP", 1, true) and o.AbsolutePosition.X < ((workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X or 1024) * 0.52) then
 					local v = F.parseRpNumber(txt)
 					if v and v >= 10000 and v < 500000000 then dueAmt = v end
@@ -2797,7 +2805,7 @@ function F.inspectPayCashUi(ps)
 
 	local function addBill(card, nominal)
 		local ap, as = card.AbsolutePosition, card.AbsoluteSize
-		if as.X < 65 or as.Y < 35 or as.X > 420 or as.Y > 260 then return end
+		if as.X < 55 or as.Y < 30 or as.X > 600 or as.Y > 380 then return end
 		local cx, cy = ap.X + as.X * 0.5, ap.Y + as.Y * 0.5
 		for _, pt in ipairs(seenPos) do
 			if math.abs(pt.x - cx) < 35 and math.abs(pt.y - cy) < 25 then return end
@@ -2821,7 +2829,7 @@ function F.inspectPayCashUi(ps)
 				if fo and fo.Parent then
 					local fp, fs = fo.AbsolutePosition, fo.AbsoluteSize
 					local fx, fy = fp.X + fs.X * 0.5, fp.Y + fs.Y * 0.5
-					if fx >= ap.X - 10 and fx <= ap.X + as.X + 10 and fy >= ap.Y - 10 and fy <= ap.Y + as.Y + 10 then
+					if fx >= ap.X - 12 and fx <= ap.X + as.X + 12 and fy >= ap.Y - 12 and fy <= ap.Y + as.Y + 12 then
 						isFake = true; break
 					end
 				end
@@ -2830,7 +2838,7 @@ function F.inspectPayCashUi(ps)
 		table.insert(bills, { obj = card, nominal = nominal, isFake = isFake })
 	end
 
-	for i = 1, math.min(#desc, 400) do
+	for i = 1, math.min(#desc, 680) do
 		local o = desc[i]
 		if o:IsA("GuiObject") and F.isDeepVisible(o, ps) then
 			if o:IsA("ImageLabel") or o:IsA("ImageButton") then
@@ -2849,72 +2857,87 @@ function F.inspectPayCashUi(ps)
 			end
 		end
 	end
-	return { acceptBtn = acceptBtn, rejectBtn = rejectBtn, dueAmt = dueAmt, bills = bills }
+	return { acceptBtn = acceptBtn, rejectBtn = rejectBtn, dueAmt = dueAmt, bills = bills, fakeRectCount = #fakeRects }
 end
 
 function F.stepPayCashGui(now)
 	local ps = F.getOpenPayScreen()
-	if not ps then ST.payCashDoneScr = nil; return end
-	if not C.autoPayCash or ST.payCashBusy or ST.payCardBusy or ST.payQrBusy then return end
-	if ST.payCashDoneScr == ps then return end
-	if (now - ST.payScreenSeenAt) < 0.45 or (now - ST.lastCashTryAt) < 1.0 then return end
+	if not ps then
+		ST.payCashSweptScr = nil
+		ST.payCashTries = 0
+		ST.payCashLastClick = 0
+		return
+	end
+	if ST.payScreenSeenAt == 0 then ST.payScreenSeenAt = now end
+	if not C.autoPayCash or ST.payCashBusy or ST.payCardBusy or ST.payQrBusy or ST.ktpActionBusy then return end
+	if (now - ST.payScreenSeenAt) < 0.45 then return end
 
 	local info = F.inspectPayCashUi(ps)
 	if not info or not (info.acceptBtn or info.rejectBtn) then return end
 
-	ST.payCashBusy = true
-	ST.lastCashTryAt = now
-	task.spawn(function()
-		pcall(function()
-			-- 1. Gerakkan lensa UV ke setiap lembar uang & ketuk yang bertuliskan FOTOKOPI!
-			for _, b in ipairs(info.bills) do
-				if not (ST.alive and isGuiNodeVisible(ps)) then return end
-				local bx, by = F.guiCenterScreen(b.obj, 0.5, 0.5)
-				F.vimSafeMove(bx, by)
-				task.wait(0.11)
-			end
-			-- Re-scan setelah lensa UV menyorot seluruh lembar uang
-			local info2 = F.inspectPayCashUi(ps) or info
-			local fakeCnt, validSum = 0, 0
-			for _, b in ipairs(info2.bills) do
-				if b.isFake then
-					fakeCnt += 1
-					F.tapGuiObj(b.obj, ps, false)
+	-- FASE 1 (sekali per PayScreen): Sorot tiap lembar uang dengan lensa UV & ketuk lembar FOTOKOPI
+	if ST.payCashSweptScr ~= ps then
+		if (now - ST.lastCashTryAt) < 0.85 then return end
+		ST.payCashBusy = true
+		ST.lastCashTryAt = now
+		task.spawn(function()
+			pcall(function()
+				for _, b in ipairs(info.bills) do
+					if not (ST.alive and isGuiNodeVisible(ps)) then return end
+					local bx, by = F.guiCenterScreen(b.obj, 0.5, 0.5)
+					F.vimSafeMove(bx, by)
 					task.wait(0.10)
-				else
-					validSum += (b.nominal or 0)
 				end
-			end
-			-- 2. Pastikan mematuhi MinTime.Tunai (0.8s -> tunggu aman 1.15s)
-			local elap = os.clock() - ST.payScreenSeenAt
-			if elap < 1.15 then task.wait(1.15 - elap) end
-			if not (ST.alive and isGuiNodeVisible(ps)) then return end
-
-			local due = info2.dueAmt or 0
-			if (fakeCnt > 0 and (due == 0 or validSum < due or validSum == 0))
-				or (due > 0 and validSum > 0 and validSum < due) then
-				if info2.rejectBtn and F.isDeepVisible(info2.rejectBtn, ps) then
-					ST.payCashDoneScr = ps
-					F.pushLog(("Auto PayCash: %d FOTOKOPI | Asli %s < %s -> Klik 'Uang kurang' (TOLAK)!"):format(
-						fakeCnt, F.formatRp(validSum), F.formatRp(due)
-					))
-					F.tapGuiObj(info2.rejectBtn, ps, false)
+				F.vimSafeRelease(false)
+				local info2 = F.inspectPayCashUi(ps) or info
+				for _, b in ipairs(info2.bills) do
+					if b.isFake and b.obj and b.obj.Parent and F.isDeepVisible(b.obj, ps) then
+						local bx, by = F.guiCenterScreen(b.obj, 0.5, 0.5)
+						F.vimSafeTap(bx, by, 0.05)
+						task.wait(0.10)
+					end
 				end
-			elseif due > 0 and validSum >= due and info2.acceptBtn and F.isDeepVisible(info2.acceptBtn, ps) then
-				ST.payCashDoneScr = ps
-				F.pushLog(("Auto PayCash: %d palsu disingkirkan | Asli %s >= %s -> Klik 'Menerima Uang'!"):format(
-					fakeCnt, F.formatRp(validSum), F.formatRp(due)
-				))
-				F.tapGuiObj(info2.acceptBtn, ps, false)
-			elseif fakeCnt > 0 and info2.rejectBtn and F.isDeepVisible(info2.rejectBtn, ps) then
-				ST.payCashDoneScr = ps
-				F.pushLog("Auto PayCash: FOTOKOPI terdeteksi -> Auto klik 'Uang kurang' (TOLAK)!")
-				F.tapGuiObj(info2.rejectBtn, ps, false)
-			end
+				ST.payCashSweptScr = ps
+			end)
+			F.vimSafeRelease(false)
+			ST.payCashBusy = false
 		end)
-		F.vimSafeRelease()
-		ST.payCashBusy = false
-	end)
+		return
+	end
+
+	-- FASE 2: Keputusan otomatis via F.vimSafeClickBtn (retry maks 4x sampai PayScreen benar-benar tutup, patuhi MinTime.Tunai >= 1.15s!)
+	if (now - ST.payScreenSeenAt) < 1.15 then return end
+	if ST.payCashTries >= 4 or (now - ST.payCashLastClick) < 1.05 then return end
+
+	local fakeCnt, validSum = 0, 0
+	for _, b in ipairs(info.bills) do
+		if b.isFake then fakeCnt += 1 else validSum += (b.nominal or 0) end
+	end
+	local due = info.dueAmt or 0
+	local hasFake = (fakeCnt > 0) or ((info.fakeRectCount or 0) > 0) or ST.payScamDetected
+	local isShort = (due > 0 and validSum > 0 and validSum < due)
+
+	if hasFake or isShort then
+		if info.rejectBtn and F.isDeepVisible(info.rejectBtn, ps) then
+			ST.payCashTries += 1
+			ST.payCashLastClick = now
+			F.vimSafeClickBtn(
+				info.rejectBtn, ps, ST.payCashTries,
+				("Auto PayCash: %s (Asli %s / %s) -> klik 'Uang kurang' (#%d)!"):format(
+					hasFake and "FOTOKOPI UV" or "Uang kurang", F.formatRp(validSum), F.formatRp(due), ST.payCashTries
+				)
+			)
+		end
+	elseif (not hasFake) and info.acceptBtn and F.isDeepVisible(info.acceptBtn, ps) and (due == 0 or validSum >= due) then
+		ST.payCashTries += 1
+		ST.payCashLastClick = now
+		F.vimSafeClickBtn(
+			info.acceptBtn, ps, ST.payCashTries,
+			("Auto PayCash: BERSIH 0 FOTOKOPI (Asli %s >= %s) -> klik 'Menerima Uang' (#%d)!"):format(
+				F.formatRp(validSum), F.formatRp(due), ST.payCashTries
+			)
+		)
+	end
 end
 
 -- PURE-GUI AUTO PINDAI KODE QR v2.9 (Smooth 60fps direct tracking tanpa windup + anti false-positive HP mati di bezel biru tua!)
@@ -3921,11 +3944,58 @@ function F.stepAutomation(now)
 			end
 		end
 	end
-	if C.autoTpTrash and (now - ST.lastTrashTp) >= 1.5 then
-		local _, tPos, tDist = F.findNearestPlotTrash()
-		if tPos and tDist > 5 then
-			ST.lastTrashTp = now
-			F.teleportTo(tPos, "Sampah Plot")
+	if C.autoTpTrash and not F.isManualModalOpen() and not F.getOpenRepairScreen() and os.clock() >= (ST.tpActionUntil or 0) and (now - ST.lastTrashTp) >= 1.8 then
+		local st = ST.srvState
+		local err = st and type(st.Errands) == "table" and st.Errands or nil
+		local carry = err and type(err.Carry) == "table" and err.Carry or nil
+		local root = F.getRootPart()
+		local rPos = root and root.Position or nil
+		-- Prioritas 1: Sedang membawa kantong sampah -> TP langsung ke Tempat Limbah (Shared.KostLayout.Dump) + picu prompt buang!
+		if carry and carry.Kind == "Trash" then
+			local dumpVec = (ST.cfgLayout and typeof(ST.cfgLayout.Dump) == "Vector3") and (ST.cfgLayout.Dump + Vector3.new(0, 2, 0)) or FALLBACK_LAYOUT.Dump
+			local dumpPos = F.plotLocalToWorld(dumpVec)
+			if dumpPos and (not rPos or (dumpPos - rPos).Magnitude > 7) then
+				ST.lastTrashTp = now
+				F.teleportTo(dumpPos, "Tempat Limbah (Buang Sampah)")
+			end
+			if HAS_FIREPROMPT then
+				local nearP = F.findNearbyPrompts(14)
+				for _, it in ipairs(nearP) do
+					local actLo = string.lower(tostring(select(2, pcall(function() return it.inst.ActionText end)) or ""))
+					if string.find(actLo, "buang", 1, true) or string.find(actLo, "sampah", 1, true) or string.find(actLo, "limbah", 1, true) then
+						pcall(fireproximityprompt, it.inst); ST.promptFired += 1; ST.lastTrashTp = now; break
+					end
+				end
+			end
+		else
+			-- Prioritas 2: Sampah jatuh di halaman plot sendiri -> TP ke Sampah Plot
+			local _, tPos, tDist = F.findNearestPlotTrash()
+			if tPos and tDist > 5 then
+				ST.lastTrashTp = now
+				F.teleportTo(tPos, "Sampah Plot")
+			else
+				-- Prioritas 3: Tong sampah kamar penuh (Errands.Bins) -> TP ke kamar lalu ambil untuk dibuang ke Tempat Limbah!
+				local _, binRm = F.getErrandDetails(st)
+				if binRm then
+					local bPos = F.getRoomStandPos(binRm)
+					if bPos and (not rPos or (bPos - rPos).Magnitude > 7) then
+						ST.lastTrashTp = now
+						F.teleportTo(bPos, "Bin Kamar " .. F.roomLabel(binRm))
+					end
+					if HAS_FIREPROMPT then
+						local pr = F.findPromptForRoom(binRm, { "sampah", "ambil", "buang", "bersih" }, 14)
+						if pr and pcall(fireproximityprompt, pr) then ST.promptFired += 1; ST.lastTrashTp = now end
+					end
+				elseif err and type(err.Dump) == "table" and next(err.Dump) ~= nil then
+					-- Prioritas 4: Bak Tempat Limbah punya tumpukan kantong -> TP ke Tempat Limbah!
+					local dumpVec = (ST.cfgLayout and typeof(ST.cfgLayout.Dump) == "Vector3") and (ST.cfgLayout.Dump + Vector3.new(0, 2, 0)) or FALLBACK_LAYOUT.Dump
+					local dumpPos = F.plotLocalToWorld(dumpVec)
+					if dumpPos and (not rPos or (dumpPos - rPos).Magnitude > 8) then
+						ST.lastTrashTp = now
+						F.teleportTo(dumpPos, "Tempat Limbah")
+					end
+				end
+			end
 		end
 	end
 	-- Pantau layar RepairScreen (rekursif PlayerGui + O(1) cache) & transisi modal (grace 1.8d setelah tutup modal)
@@ -4460,7 +4530,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v4.3 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v4.4 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -4516,7 +4586,7 @@ function F.buildTeleportTab(pTp)
 		{ "Gazebo",  function() F.teleportPlotSpot("Gazebo", "Gazebo") end },
 		{ "Dapur",   function() F.teleportPlotSpot("Kitchen", "Dapur") end },
 		{ "Rak Paket", function() F.teleportPlotSpot("Rack", "Rak Paket") end },
-		{ "Bak Sampah", function() F.teleportPlotSpot("Dump", "Bak Sampah") end },
+		{ "Tempat Limbah", function() F.teleportPlotSpot("Dump", "Tempat Limbah") end },
 		{ "Sampah Terdekat", function()
 			local _, pos = F.findNearestPlotTrash()
 			if pos then F.teleportTo(pos, "Sampah Plot") else F.notify("Sampah", "Tidak ada sampah aktif di plotmu!", 2.5) end
@@ -4548,9 +4618,15 @@ function F.buildTeleportTab(pTp)
 			local pkgRm = F.getErrandDetails(ST.srvState)
 			if pkgRm then F.teleportMyRoom(pkgRm) else F.notify("Paket", "Tidak ada paket aktif untuk diantar!", 2.5) end
 		end },
-		{ "Bin Penuh",     T.Cyan, function()
-			local _, binRm = F.getErrandDetails(ST.srvState)
-			if binRm then F.teleportMyRoom(binRm) else F.notify("Bin Sampah", "Tidak ada tong sampah kamar yang penuh!", 2.5) end
+		{ "Bin / Limbah",  T.Cyan, function()
+			local st = ST.srvState
+			local carry = st and type(st.Errands) == "table" and type(st.Errands.Carry) == "table" and st.Errands.Carry or nil
+			if carry and carry.Kind == "Trash" then
+				F.teleportPlotSpot("Dump", "Tempat Limbah (Buang)")
+				return
+			end
+			local _, binRm = F.getErrandDetails(st)
+			if binRm then F.teleportMyRoom(binRm) else F.teleportPlotSpot("Dump", "Tempat Limbah") end
 		end },
 		{ "Kamar Tagih",   T.Amber, function()
 			F.tpAndTagihNext()
@@ -4985,7 +5061,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v4.3", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v4.4", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -5188,8 +5264,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v4.3 aktif — Anti Salah TP Plot + 8/8 Repair Visual (Kecoa/Pompa/Kabel) + KTP 7/7 Full Auto (Foto+Cerita+Terima/Tolak+Popup)!")
-F.notify("AXAHUB — Simulator Bos Kos v4.3", "Aktif! Anti Salah TP + 8/8 Repair Visual + KTP 7/7 Full Auto (Foto/Terima/Tolak/Popup).", 4)
+F.pushLog("BosKos Hub v4.4 aktif — Fix PayCash (FOTOKOPI->Uang kurang / Bersih->Menerima Uang via VIM anti-lockup) + Auto TP Tempat Limbah (Dump)!")
+F.notify("AXAHUB — Simulator Bos Kos v4.4", "Aktif! Auto PayCash (Uang kurang / Menerima Uang) + Auto TP Tempat Limbah.", 4)
 
 do
 	local lastRefresh = 0
