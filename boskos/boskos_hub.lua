@@ -1,11 +1,11 @@
 --==========================================================
---  boskos_hub.lua (v3.9 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v4.0 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
---  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + AssetLayout.ktp_dasar + liveState + Client.Main):
---    + TAB OTOMASI RINGKAS 9 TOGGLE v3.9 (100% FITUR & LOGIC UTUH, 0 BLOK MATI!):
---        1) Satukan 16 toggle + 2 kartu 'BUTUH LOG' menjadi 9 toggle bersih (3 DEFAULT ON: Minigame Menagih & KTP, Minigame Repair 8 Jenis, Auto TP Menagih & Repair; 6 DEFAULT OFF: Buy Kamar, Sapu Sampah + TP Plot, Hangout, Usir Penunggak, Tangkap Maling, Prompt Terdekat).
---        2) Sinkronisasi master -> sub-flag atomik di `F.addSwitchRow` & `F.loadConfig` (configVer=35) tanpa mengubah 1 baris pun logic otomasi inti.
---    + FIX KUITANSI ANTI MACET MANUAL + FIX FOTOKOPI PAYCASH + FIX GESEK KARTU 2X + PANEL BOS BOLEH TERBUKA + NATIVE MOBILE TOUCH + WORLDHUD HARD-LOCK + KTP 6/7 + MULTI-LOT TP O(1)
+--  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + BK_GuiDump 2.txt + AssetLayout.ktp_dasar + liveState + Client.Main):
+--    + AUTO SENTER UV KTP & AUTO-CENTANG 'SINAR UV' v4.0 (100% GROUND-TRUTH BK_GuiDump 2.txt!):
+--        1) Otomatis klik tombol Senter UV (`senter_uv` / ImageId `81440968836627`) saat CheckScreen dibuka agar Lensa UV (`Lens`) menyala & mengecek `ktp_uv_palsu` (`85916799400515`) vs `ktp_uv_asli` (`77498878360819`)!
+--        2) Jika terdeteksi FOTOKOPI -> langsung auto-centang tombol 'Sinar UV' di daftar 'Tandai yang janggal' + cache hasil UV (tampil status [UV: FOTOKOPI] / [UV: ASLI] di banner, lalu matikan senter kembali agar teks KTP tetap terbaca bersih!).
+--    + TAB OTOMASI 9 TOGGLE RAPI + FIX KUITANSI ANTI MACET MANUAL + FIX FOTOKOPI PAYCASH + FIX GESEK KARTU 2X + PANEL BOS BOLEH TERBUKA + NATIVE MOBILE TOUCH + MULTI-LOT TP O(1)
 --==========================================================
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -216,6 +216,10 @@ local ST = {
 	payScreenSeenAt    = 0,
 	ktpCheckedScr      = nil,
 	ktpCheckedKeys     = {},
+	ktpUvTries         = 0,
+	ktpUvLastTry       = 0,
+	ktpUvResult        = nil,
+	ktpUvClosed        = false,
 	lastCardTryAt      = 0,
 	cardSwipeDur       = 0.58,
 	cardAttempts       = 0,
@@ -1714,6 +1718,10 @@ function F.scanActiveChallengeGui(now)
 		ST.payScamDetected = false
 		ST.ktpCheckedScr = nil
 		table.clear(ST.ktpCheckedKeys)
+		ST.ktpUvTries = 0
+		ST.ktpUvLastTry = 0
+		ST.ktpUvResult = nil
+		ST.ktpUvClosed = false
 		local rs, rTitle = F.getOpenRepairScreen()
 		if rs and (C.autoMinigameRepair or C.autoRepair) then
 			UI.scamBanner.Visible = true
@@ -1745,7 +1753,15 @@ function F.scanActiveChallengeGui(now)
 	if isCheck and ST.ktpCheckedScr ~= target then
 		ST.ktpCheckedScr = target
 		table.clear(ST.ktpCheckedKeys)
+		ST.ktpUvTries = 0
+		ST.ktpUvLastTry = 0
+		ST.ktpUvResult = nil
+		ST.ktpUvClosed = false
 	end
+	local idUvPalsu  = tostring(imgCfg.ktp_uv_palsu or 85916799400515)
+	local idUvAsli   = tostring(imgCfg.ktp_uv_asli  or 77498878360819)
+	local idSenterUv = tostring(imgCfg.senter_uv    or 81440968836627)
+	local uvBtn, uvLensOpen = nil, false
 	local todayNum, expNum, expStr = nil, nil, nil
 	local ktpCode3, ktpCityName = nil, nil
 	local cityMap = isCheck and F.getCityCodeMap() or nil
@@ -1756,11 +1772,37 @@ function F.scanActiveChallengeGui(now)
 	if okD and type(desc) == "table" then
 		for i = 1, math.min(#desc, 680) do
 			local o = desc[i]
+			if isCheck then
+				local oName = o.Name
+				if oName == "senter_uv" then
+					local b = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
+					if b and F.isDeepVisible(b, target) then uvBtn = b end
+				elseif oName == "Lens" and F.isDeepVisible(o, target) then
+					uvLensOpen = true
+				elseif oName == "ktp_uv_palsu" and F.isDeepVisible(o, target) then
+					ST.ktpUvResult = "palsu"
+					addHit("KTP UV FOTOKOPI -> TANDAI Sinar UV", "sinar uv")
+				elseif oName == "ktp_uv_asli" and F.isDeepVisible(o, target) then
+					ST.ktpUvResult = "asli"
+				end
+			end
 			if o:IsA("ImageLabel") or o:IsA("ImageButton") then
 				local okI, img = pcall(function() return tostring(o.Image or "") end)
 				if okI and img ~= "" then
 					local idNum = img:match("(%d+)")
-					if idNum and badIds[idNum] then addHit(badIds[idNum][1], badIds[idNum][2]) end
+					if idNum then
+						if isCheck and not uvBtn and idNum == idSenterUv then
+							local b = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
+							if b and F.isDeepVisible(b, target) then uvBtn = b end
+						elseif isCheck and idNum == idUvAsli and F.isDeepVisible(o, target) then
+							ST.ktpUvResult = "asli"
+						elseif isCheck and idNum == idUvPalsu and F.isDeepVisible(o, target) then
+							ST.ktpUvResult = "palsu"
+							addHit("KTP UV FOTOKOPI -> TANDAI Sinar UV", "sinar uv")
+						elseif badIds[idNum] then
+							addHit(badIds[idNum][1], badIds[idNum][2])
+						end
+					end
 				end
 			elseif o:IsA("TextLabel") or o:IsA("TextButton") then
 				local okT, txt = pcall(function() return o.Text end)
@@ -1813,6 +1855,24 @@ function F.scanActiveChallengeGui(now)
 		addHit(("KODE NOMOR SALAH (%s != %s) -> TANDAI Kode nomor"):format(ktpCode3, cityMap[ktpCityName]), "kode nomor")
 	end
 
+	-- AUTO SENTER UV KTP (BK_GuiDump 2.txt: klik senter_uv otomatis agar Lens menyala & deteksi ktp_uv_palsu vs ktp_uv_asli!)
+	if isCheck then
+		if ST.ktpUvResult == "palsu" then
+			addHit("KTP UV FOTOKOPI -> TANDAI Sinar UV", "sinar uv")
+		end
+		if ST.ktpUvResult == nil and uvBtn and not uvLensOpen and ST.ktpUvTries < 2 and (now - ST.ktpUvLastTry) >= 0.55 then
+			ST.ktpUvTries += 1
+			ST.ktpUvLastTry = now
+			local useTouchFallback = (ST.ktpUvTries >= 2)
+			F.pushLog(("Auto Senter UV: menyalakan senter UV KTP (#%d)..."):format(ST.ktpUvTries))
+			task.spawn(function() F.tapGuiObj(uvBtn, target, useTouchFallback) end)
+		elseif ST.ktpUvResult ~= nil and uvLensOpen and uvBtn and not ST.ktpUvClosed and (now - ST.ktpUvLastTry) >= 0.35 then
+			ST.ktpUvClosed = true
+			F.pushLog(("Auto Senter UV: hasil KTP UV = %s -> mematikan senter agar KTP terbaca bersih."):format(string.upper(ST.ktpUvResult)))
+			task.spawn(function() F.tapGuiObj(uvBtn, target, false) end)
+		end
+	end
+
 	-- AUTO-CHECKLIST tombol "Tandai yang aneh" SEKALI per CheckScreen (jalan walau panel BOS terbuka!)
 	local autoMarked = false
 	if isCheck and checkBtns then
@@ -1843,7 +1903,8 @@ function F.scanActiveChallengeGui(now)
 				or " • Auto Kartu/Tunai/QR SIAP (Panel BOS boleh tetap terbuka)"
 			modeHint = "PayScreen aktif" .. autoHint .. " (MinTime: Kartu/QR >=2s, Tunai >=0.8s)"
 		else
-			modeHint = "CheckScreen aktif • 6/7 Cek Otomatis AMAN (Masa berlaku, Kode kota, Lambang, Judul, UV, Cerita) — tinggal cek FOTO!"
+			local uvTag = (ST.ktpUvResult == "asli") and "UV: ASLI" or "Memindai Senter UV..."
+			modeHint = ("CheckScreen aktif • 6/7 Cek Otomatis AMAN (%s, Masa berlaku, Kode kota, Lambang, Judul, Cerita) — tinggal cek FOTO!"):format(uvTag)
 		end
 		UI.scamLbl.Text = "SCANNER ANTI-PENIPU: " .. modeHint
 	end
@@ -3854,7 +3915,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v3.9 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v4.0 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -4379,7 +4440,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.9", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v4.0", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -4582,8 +4643,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v3.9 aktif — Tab Otomasi diringkas jadi 9 toggle rapi (3 DEFAULT ON: Menagih & KTP, Repair 8 Jenis, Auto TP) tanpa hapus fitur!")
-F.notify("AXAHUB — Simulator Bos Kos v3.9", "Aktif! Tab Otomasi diringkas jadi 9 toggle rapi — semua fitur & logic tetap 100% utuh.", 4)
+F.pushLog("BosKos Hub v4.0 aktif — Auto Senter UV KTP ('senter_uv' -> deteksi 'ktp_uv_palsu'/'ktp_uv_asli' -> auto-centang 'Sinar UV') + Tab Otomasi 9 Toggle!")
+F.notify("AXAHUB — Simulator Bos Kos v4.0", "Aktif! Auto Senter UV KTP & Auto-Centang 'Sinar UV' aktif otomatis.", 4)
 
 do
 	local lastRefresh = 0
