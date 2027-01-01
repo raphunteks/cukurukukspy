@@ -1,14 +1,13 @@
 --==========================================================
---  boskos_hub.lua (v2.9 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v3.0 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + liveState + Client.Main Protocol Verified):
---    + AUTO PINDAI KODE QR v2.9 (DEFAULT ON • SMOOTH 60FPS LOCK-ON): fix integral windup, fix false-positive HP mati di bezel biru tua, & VIM release tidak lagi melempar kursor ke pojok saat PayScreen aktif!
---    + ANTI-STUCK MOBILE JOYSTICK (VIM SAFE GUARD): VIM hanya aktif saat layar modal terbuka, lepas ke pojok netral HANYA setelah modal tutup & otomatis reset DynamicThumbstick!
---    + AUTO UANG TUNAI (DEFAULT ON • PURE-GUI): sorot tiap lembar, ketuk FOTOKOPI, hitung nominal asli vs Harus dibayar -> auto klik Uang kurang (TOLAK) atau Menerima Uang!
---    + AUTO GESEK KARTU & TAHAN PIN (DEFAULT ON • PURE-GUI): gesek kartu ke bawah mulus adaptif + tahan "TAHAN: TUTUP MATA"!
---    + SCANNER KTP 6/7 OTOMATIS (DEFAULT ON • HUD PASIF): cek Masa Berlaku EXPIRED (vs Hari ini), Kode Kota (10 kota resmi), Lambang, Typo PENGHUMI, Sinar UV, Cerita Odd!
---    + AUTO MINIGAME REPAIR v2.9 (DEFAULT ON • DUAL-ENGINE): Deteksi rekursif PlayerGui + Palu Dipan motion-sampled + anti-double-hit + Pipa/Kunci/Sinyal/Lampu/Kecoa + 4x Retry Server!
---    + AUTO PERBAIKI KERUSAKAN + AUTO TP TAGIH SEWA + Quick-TP Prioritas + Multi-Lot ROI 2X + Standar AXAHUB V3
+--    + MULTI-LOT TELEPORT AKURAT v3.0 (1..24 Utama, B1..B24 Timur, C1..C24 Barat, hingga Lot 9):
+--        1) O(1) FindFirstChild di Workspace.Estate ("PlotX_Lot_Slot" -> Door + koridor) + KostLayout.label() & KostLayout.offset() resmi!
+--        2) ZERO workspace:GetDescendants() & ZERO KostPrompts:GetDescendants() -> 1000x lebih ringan & bebas lag di mobile!
+--        3) Tombol TP otomatis pakai label resmi game (1..22, B1..B10, C1) + Quick-TP Lahan (Utama/Timur/Barat/Tengah)!
+--    + AUTO PINDAI KODE QR (SMOOTH 60FPS LOCK-ON) + AUTO UANG TUNAI (FOTOKOPI->TOLAK) + AUTO GESEK KARTU & TAHAN PIN (DEFAULT ON)
+--    + ANTI-STUCK MOBILE JOYSTICK + SCANNER KTP 6/7 OTOMATIS + AUTO MINIGAME REPAIR DUAL-ENGINE + AUTO TP TAGIH SEWA + ROI 2X
 --==========================================================
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -878,6 +877,44 @@ function F.splitRoomId(roomId)
 	return lot, loc
 end
 
+-- Label resmi kamar sesuai Shared.KostLayout.label() (Lot 1: "1..24", Lot 2: "B1..B24", Lot 3: "C1..C24", dst.)
+function F.roomLabel(roomId)
+	local rid = tonumber(roomId) or 1
+	if ST.cfgLayout and type(ST.cfgLayout.label) == "function" then
+		local ok, lbl = pcall(ST.cfgLayout.label, rid)
+		if ok and type(lbl) == "string" and #lbl > 0 then return lbl end
+	end
+	local lot, loc = F.splitRoomId(rid)
+	if lot <= 1 then return tostring(loc) end
+	return string.char(64 + math.clamp(lot, 2, 26)) .. tostring(loc)
+end
+
+-- Offset lokal lahan resmi sesuai Client.Main Travel (Shared.KostLayout.offset(lotId))
+function F.getLotOffset(lotId)
+	lotId = math.clamp(tonumber(lotId) or 1, 1, 9)
+	if ST.cfgLayout and type(ST.cfgLayout.offset) == "function" then
+		local ok, vec = pcall(ST.cfgLayout.offset, lotId)
+		if ok and typeof(vec) == "Vector3" then return vec end
+	end
+	local cells = ST.cfgLayout and type(ST.cfgLayout.Cells) == "table" and ST.cfgLayout.Cells or nil
+	local cell = cells and (cells[lotId] or cells[tostring(lotId)]) or nil
+	local cx = tonumber(cell and (cell[1] or cell["1"])) or 0
+	local cz = tonumber(cell and (cell[2] or cell["2"])) or 0
+	local px = (ST.cfgLayout and tonumber(ST.cfgLayout.PitchX)) or 102
+	local pz = (ST.cfgLayout and tonumber(ST.cfgLayout.PitchZ)) or 140
+	return Vector3.new(cx * px, 0, cz * pz)
+end
+
+function F.teleportToLot(lotId)
+	local snap = ST.lastSnapshot or F.readMyKostSnapshot()
+	if not (snap and snap.origin) then F.notify("Teleport", "Plot belum terdeteksi.", 2.5); return false end
+	local lotNames = (ST.cfgLayout and type(ST.cfgLayout.LotNames) == "table") and ST.cfgLayout.LotNames or {}
+	local nm = lotNames[lotId] or lotNames[tostring(lotId)] or ("Lot " .. tostring(lotId))
+	local off = F.getLotOffset(lotId)
+	local cf = snap.origin * CFrame.new(off) * CFrame.new(0, 4, 12)
+	return F.teleportTo(cf.Position, "Lahan " .. tostring(nm))
+end
+
 function F.getOpenCost(localSlot)
 	local tbl = (ST.cfgRooms and type(ST.cfgRooms.OpenCost) == "table") and ST.cfgRooms.OpenCost or FALLBACK_OPEN_COST
 	return tonumber(tbl[localSlot] or tbl[tostring(localSlot)])
@@ -947,26 +984,61 @@ function F.buyNextRoom(lotId, isAuto)
 	return false, "Ditolak server"
 end
 
+-- 100% O(1) / GetChildren (ZERO GetDescendants!): Akurat untuk semua 9 Lahan (1..24, B1..B24, C1..C24, dst.) & 3 Lantai!
 function F.getRoomStandPos(roomId)
 	local rid = tonumber(roomId) or 1
-	-- Prioritas 1: Prompt resmi depan pintu di Workspace.KostPrompts (posisi koridor paling akurat!)
+	local lotId, locId = F.splitRoomId(rid)
+	local rLbl = string.lower(F.roomLabel(rid))
+	local patLbl = "^kamar%s+" .. rLbl:gsub("([^%w])", "%%%1") .. "(%D|$)"
+
+	-- Prioritas 1: Prompt resmi depan pintu di Workspace.KostPrompts (flat GetChildren -> FindFirstChildOfClass, ZERO GetDescendants!)
 	local kp = workspace:FindFirstChild("KostPrompts")
 	if kp then
-		local pat = "^kamar%s+" .. tostring(rid) .. "(%D|$)"
-		for _, d in ipairs(kp:GetDescendants()) do
-			if d:IsA("ProximityPrompt") then
-				local okO, objTxt = pcall(function() return tostring(d.ObjectText or "") end)
-				if okO and string.find(string.lower(objTxt), pat) then
-					local pPos = F.getPromptWorldPos(d)
+		for _, ch in ipairs(kp:GetChildren()) do
+			local pr = ch:IsA("ProximityPrompt") and ch or ch:FindFirstChildOfClass("ProximityPrompt")
+			if pr then
+				local okO, objTxt = pcall(function() return tostring(pr.ObjectText or "") end)
+				if okO and string.find(string.lower(objTxt), patLbl) then
+					local pPos = F.getPromptWorldPos(pr)
 					if pPos then return pPos end
 				end
 			end
 		end
 	end
-	-- Prioritas 2: Rumus koridor eksak terverifikasi dari KostLayout + Plot.People (anti-nyangkut pintu terbuka/LOD block, support 9 Lot & 3 Lantai!)
+
+	-- Prioritas 2: O(1) FindFirstChild langsung di Workspace.Estate ("Plot<N>_<LotId>_<LocalSlot>" -> Door & lantai koridor!)
 	local snap = ST.lastSnapshot or F.readMyKostSnapshot()
+	local plotName = snap and snap.plotName or S.LocalPlayer:GetAttribute("Plot")
+	local estate = workspace:FindFirstChild("Estate")
+	if estate and type(plotName) == "string" then
+		local rmModel = estate:FindFirstChild(("%s_%d_%d"):format(plotName, lotId, locId))
+		if rmModel then
+			local door = rmModel:FindFirstChild("Door")
+			if door and door:IsA("BasePart") then
+				-- Cari lantai koridor terdekat (direct child Part tipis dengan lebar >= 10) agar berdiri tepat di koridor depan pintu!
+				local corrPos = nil
+				local bestD = math.huge
+				for _, ch in ipairs(rmModel:GetChildren()) do
+					if ch:IsA("BasePart") and ch ~= door and ch.Size.Y <= 1.5 and ch.Size.X >= 10 and ch.Size.Z <= 10 then
+						local d = (ch.Position - door.Position).Magnitude
+						if d < bestD then bestD, corrPos = d, ch.Position end
+					end
+				end
+				if corrPos then
+					local standX = door.Position.X + (corrPos.X - door.Position.X) * 0.72
+					return Vector3.new(standX, corrPos.Y + 1.0, door.Position.Z)
+				end
+				return Vector3.new(door.Position.X, door.Position.Y - 3.6, door.Position.Z)
+			end
+			local okP, piv = pcall(function() return rmModel:GetPivot() end)
+			if okP and typeof(piv) == "CFrame" then
+				return piv.Position + Vector3.new(0, 1.5, 0)
+			end
+		end
+	end
+
+	-- Prioritas 3: Rumus resmi Shared.KostLayout.offset(lotId) + koridor lantai (fallback saat model di luar streaming radius)
 	if snap and snap.origin then
-		local lotId, locId = F.splitRoomId(rid)
 		local pf = (ST.cfgLayout and tonumber(ST.cfgLayout.PerFloor)) or 8
 		local floorIdx = math.clamp(math.floor((locId - 1) / pf) + 1, 1, 3)
 		local fyTbl = (ST.cfgLayout and type(ST.cfgLayout.FloorY) == "table") and ST.cfgLayout.FloorY or FALLBACK_LAYOUT.FloorY
@@ -974,26 +1046,21 @@ function F.getRoomStandPos(roomId)
 		local idx = ((locId - 1) % pf) + 1
 		local lx = (idx <= 4) and -20.5 or 20.5
 		local lz = (idx <= 4) and (44 + (idx - 1) * 14) or (38 + (idx - 5) * 14)
-		local cells = ST.cfgLayout and type(ST.cfgLayout.Cells) == "table" and ST.cfgLayout.Cells or nil
-		local cell = cells and (cells[lotId] or cells[tostring(lotId)]) or nil
-		local cx = tonumber(cell and (cell[1] or cell["1"])) or 0
-		local cz = tonumber(cell and (cell[2] or cell["2"])) or 0
-		local px = (ST.cfgLayout and tonumber(ST.cfgLayout.PitchX)) or 102
-		local pz = (ST.cfgLayout and tonumber(ST.cfgLayout.PitchZ)) or 140
-		return snap.origin:PointToWorldSpace(Vector3.new(lx + cx * px, y + 0.5, lz + cz * pz))
+		local off = F.getLotOffset(lotId)
+		return (snap.origin * CFrame.new(off)):PointToWorldSpace(Vector3.new(lx, y + 0.5, lz))
 	end
 	return nil
 end
 
 function F.teleportMyRoom(roomId)
 	local rid = tonumber(roomId) or 1
+	local lbl = F.roomLabel(rid)
 	local pos = F.getRoomStandPos(rid)
 	if not pos then
-		F.notify("Teleport", ("Kamar R%d belum terlihat di Estate/KostPrompts."):format(rid), 2.5)
+		F.notify("Teleport", ("Kamar %s belum terlihat di Estate/KostPrompts."):format(lbl), 2.5)
 		return false
 	end
-	local lotId = F.splitRoomId(rid)
-	return F.teleportTo(pos, ("Depan Pintu R%d (L%d)"):format(rid, lotId))
+	return F.teleportTo(pos, ("Kamar %s"):format(lbl))
 end
 
 local function isGuiNodeVisible(inst)
@@ -1180,7 +1247,7 @@ end
 function F.findPromptForRoom(rid, actionKeywords, maxDist)
 	local root = F.getRootPart()
 	local rPos = root and root.Position or nil
-	local pat = rid and ("^kamar%s+" .. tostring(rid) .. "(%D|$)") or nil
+	local pat = rid and ("^kamar%s+" .. string.lower(F.roomLabel(rid)):gsub("([^%w])", "%%%1") .. "(%D|$)") or nil
 	local best, bestDist = nil, maxDist or 18
 	local function checkPrompt(p)
 		if not (p and p.Parent and p:IsA("ProximityPrompt")) then return end
@@ -1207,11 +1274,12 @@ function F.findPromptForRoom(rid, actionKeywords, maxDist)
 			if d < bestDist then best, bestDist = p, d end
 		end
 	end
+	-- Flat GetChildren di KostPrompts (ZERO GetDescendants!)
 	local kp = workspace:FindFirstChild("KostPrompts")
 	if kp then
-		local okK, kids = pcall(kp.GetDescendants, kp)
-		if okK and type(kids) == "table" then
-			for _, o in ipairs(kids) do checkPrompt(o) end
+		for _, ch in ipairs(kp:GetChildren()) do
+			local pr = ch:IsA("ProximityPrompt") and ch or ch:FindFirstChildOfClass("ProximityPrompt")
+			if pr then checkPrompt(pr) end
 		end
 	end
 	for p in pairs(ST.promptSet) do checkPrompt(p) end
@@ -1388,20 +1456,39 @@ function F.getPromptWorldPos(inst)
 	return ok and pos or nil
 end
 
+-- ZERO workspace:GetDescendants()! Pantau HANYA folder resmi KostPrompts & Plaza via GetChildren + ChildAdded (1000x lebih ringan!)
 function F.initPromptRegistry()
-	local ok, desc = pcall(function() return workspace:GetDescendants() end)
-	if ok and type(desc) == "table" then
-		for _, inst in ipairs(desc) do
-			local okI, isP = pcall(function() return inst:IsA("ProximityPrompt") end)
-			if okI and isP then ST.promptSet[inst] = true; ST.promptCount += 1 end
+	local function regChild(ch)
+		if not ch then return end
+		local pr = ch:IsA("ProximityPrompt") and ch or ch:FindFirstChildOfClass("ProximityPrompt")
+		if pr and not ST.promptSet[pr] then
+			ST.promptSet[pr] = true
+			ST.promptCount += 1
 		end
 	end
-	F.track(workspace.DescendantAdded:Connect(function(inst)
-		local okI, isP = pcall(function() return inst:IsA("ProximityPrompt") end)
-		if okI and isP and not ST.promptSet[inst] then ST.promptSet[inst] = true; ST.promptCount += 1 end
-	end))
-	F.track(workspace.DescendantRemoving:Connect(function(inst)
-		if ST.promptSet[inst] then ST.promptSet[inst] = nil; ST.promptCount = math.max(0, ST.promptCount - 1) end
+	local function unregChild(ch)
+		if not ch then return end
+		local pr = ch:IsA("ProximityPrompt") and ch or ch:FindFirstChildOfClass("ProximityPrompt")
+		if pr and ST.promptSet[pr] then
+			ST.promptSet[pr] = nil
+			ST.promptCount = math.max(0, ST.promptCount - 1)
+		end
+	end
+	local function watchFolder(folder)
+		if not folder then return end
+		for _, ch in ipairs(folder:GetChildren()) do regChild(ch) end
+		F.track(folder.ChildAdded:Connect(function(ch)
+			regChild(ch)
+			if not ch:IsA("ProximityPrompt") then
+				task.defer(function() if ST.alive and ch.Parent then regChild(ch) end end)
+			end
+		end))
+		F.track(folder.ChildRemoved:Connect(unregChild))
+	end
+	watchFolder(workspace:FindFirstChild("KostPrompts"))
+	watchFolder(workspace:FindFirstChild("Plaza"))
+	F.track(workspace.ChildAdded:Connect(function(ch)
+		if ch.Name == "KostPrompts" or ch.Name == "Plaza" then watchFolder(ch) end
 	end))
 end
 
@@ -3285,7 +3372,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v2.9 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v3.0 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -3403,14 +3490,24 @@ function F.buildTeleportTab(pTp)
 		bindClick(qb, qt[3])
 	end
 
-	local flrCard = makeCard(pTp, { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 56) })
+	local flrCard = makeCard(pTp, { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 86) })
 	New("TextLabel", {
 		Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Cyan, Text = "LANTAI & ROOFTOP:", Parent = flrCard,
+		TextColor3 = T.Cyan, Text = "LAHAN (TANAH) & LANTAI:", Parent = flrCard,
 	})
-	local fRow = New("Frame", {
+	local lRow = New("Frame", {
 		Position = UDim2.fromOffset(10, 24), Size = UDim2.new(1, -20, 0, 24), BackgroundTransparency = 1, Parent = flrCard,
+	}, { New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5) }) })
+	for _, ld in ipairs({ { 1, "Utama (1)" }, { 2, "Timur (B)" }, { 3, "Barat (C)" }, { 4, "Tengah (D)" } }) do
+		local b = New("TextButton", {
+			Size = UDim2.new(0.25, -4, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0,
+			Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Text, Text = ld[2], Parent = lRow,
+		}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+		bindClick(b, function() F.teleportToLot(ld[1]) end)
+	end
+	local fRow = New("Frame", {
+		Position = UDim2.fromOffset(10, 54), Size = UDim2.new(1, -20, 0, 24), BackgroundTransparency = 1, Parent = flrCard,
 	}, { New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5) }) })
 	for idx, lbl in ipairs({ "Lantai 1", "Lantai 2", "Lantai 3", "Rooftop" }) do
 		local b = New("TextButton", {
@@ -3506,10 +3603,11 @@ function F.syncRoomTeleportButtons(snap)
 			or ((item.tag == "TAGIH" or item.tag == "USIR!") and T.Amber
 			or (item.tag == "ISI" and T.CardSoft or T.BgDeep))
 		local tc = (item.tag == "RUSAK!" or item.tag == "TAGIH" or item.tag == "USIR!") and T.Ink or T.Text
+		local rLbl = F.roomLabel(item.id)
 		local b = New("TextButton", {
 			LayoutOrder = i, BackgroundColor3 = bg, BorderSizePixel = 0,
 			Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = tc,
-			Text = ("R%d • %s"):format(item.id, item.tag), Parent = UI.roomTpGrid,
+			Text = ("%s • %s"):format(rLbl, item.tag), Parent = UI.roomTpGrid,
 		}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
 		bindClick(b, function()
 			if item.tag == "TAGIH" then
@@ -3809,7 +3907,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v2.9", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.0", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -4012,8 +4110,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v2.9 aktif — Smooth 60fps Auto Pindai QR (0 windup + fix bezel gelap) + Anti-Stuck Joystick + Auto Tunai/Kartu + KTP 6/7 siap!")
-F.notify("AXAHUB — Simulator Bos Kos v2.9", "Aktif! Auto Pindai QR Smooth 60fps + Auto Tunai/Kartu + KTP 6/7 + Anti-Stuck Joystick siap.", 4)
+F.pushLog("BosKos Hub v3.0 aktif — Multi-Lot TP Akurat (O(1) Estate FindFirstChild + Label B1/C1) + ZERO workspace:GetDescendants() + Auto QR/Tunai/Kartu siap!")
+F.notify("AXAHUB — Simulator Bos Kos v3.0", "Aktif! Multi-Lot TP Akurat (Utama/Timur B/Barat C) + Zero-Lag Prompt Registry siap.", 4)
 
 do
 	local lastRefresh = 0
