@@ -1,13 +1,10 @@
 --==========================================================
---  boskos_hub.lua (v3.1 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v3.2 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
---  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt RepairScreen + liveState + Client.Main Protocol Verified):
---    + AUTO MINIGAME REPAIR v3.1 (100% VERIFIED DARI BK_GuiDump.txt):
---        1) Fix Roblox AutoLocalize ("Tambal pipa" vs "Perbaiki pipa") & 135 frame dekorasi -> scan GetChildren() langsung (ZERO GetDescendants!) cocokkan 8 judul + subjudul!
---        2) Playboard langsung ambil CanvasGroup (BK_GuiDump.txt L253) -> Perbaiki Pipa & Kecoa langsung klik SEMUA TextButton aktif di CanvasGroup!
---        3) Buka Kunci yang Macet: motion-sampled vertical pin + velocity-lead di garis kuning + cari child TextButton di tiap slot!
---    + MULTI-LOT TELEPORT AKURAT (1..24 Utama, B1..B24 Timur, C1..C24 Barat, hingga Lot 9) + ZERO workspace:GetDescendants()!
---    + AUTO PINDAI KODE QR (SMOOTH 60FPS) + AUTO UANG TUNAI (FOTOKOPI->TOLAK) + AUTO GESEK KARTU + ANTI-STUCK MOBILE JOYSTICK + KTP 6/7
+--  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + AssetLayout.ktp_dasar + liveState + Client.Main):
+--    + KTP EXPIRED & AUTO-CHECKLIST v3.2 (DEFAULT ON): deteksi Berlaku s.d. < Hari ini (teks tanggal bawah KTP, 100% tanpa label "Berlaku s.d." yang menyatu di gambar!) + otomatis centang tombol checklist yang aneh ("Masa berlaku", "Kode nomor", "Lambang", "Judul kartu", "Sinar UV", "Cerita")!
+--    + AUTO TAGIH SEWA TERSTRUKTUR v3.2: urut rapi per Lahan -> Lantai -> Kamar (1..22, B1..B10, C1), 4x retry prompt lintas-lahan (anti streaming miss), skip kamar rusak/usir, & jeda aman saat PayScreen/Receipt buka!
+--    + AUTO MINIGAME REPAIR (AutoLocalize "Tambal pipa" + CanvasGroup Pipa/Kunci/Dipan/Sinyal/Lampu) + MULTI-LOT TP O(1) + AUTO QR/TUNAI/KARTU + ANTI-STUCK JOYSTICK
 --==========================================================
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -202,6 +199,8 @@ local ST = {
 	payQrBusy          = false,
 	lastQrTryAt        = 0,
 	payScreenSeenAt    = 0,
+	ktpCheckedScr      = nil,
+	ktpCheckedKeys     = {},
 	lastCardTryAt      = 0,
 	cardSwipeDur       = 0.58,
 	cardAttempts       = 0,
@@ -356,9 +355,10 @@ function F.loadConfig()
 	end
 	if type(data.autoTpAction) == "boolean" then C.autoTpAction = data.autoTpAction else C.autoTpAction = true end
 	if type(data.scamDetector) == "boolean" then C.scamDetector = data.scamDetector else C.scamDetector = true end
-	-- Toggle berisiko (buy/tp/prompt/evict/clean/tagih) mulai OFF saat reload demi keamanan
+	if type(data.autoTpTagih) == "boolean" then C.autoTpTagih = data.autoTpTagih end
+	-- Toggle berisiko (buy/tp/prompt/evict/clean) mulai OFF saat reload demi keamanan
 	C.autoPrompt = false; C.autoTpTrash = false; C.autoBuyRoom = false
-	C.autoClean = false; C.autoHangout = false; C.autoTpTagih = false
+	C.autoClean = false; C.autoHangout = false
 	C.autoEvict = false; C.autoCatch = false
 end
 
@@ -1316,32 +1316,37 @@ function F.findPromptForRoom(rid, actionKeywords, maxDist)
 	return best, bestDist
 end
 
-function F.tpAndCollectRoom(rid)
+function F.tpAndCollectRoom(rid, queueLabel)
 	rid = tonumber(rid)
 	if not rid then return false end
 	if F.isManualModalOpen() or F.getOpenRepairScreen() then
 		F.notify("Tagih Sewa", "Selesaikan dulu layar Bayar / KTP / Repair yang sedang terbuka.", 2.5)
 		return false
 	end
+	local lbl = F.roomLabel(rid)
 	local okTp = F.teleportMyRoom(rid)
 	if not okTp then return false end
 	task.spawn(function()
-		task.wait(0.28)
-		if not ST.alive or F.isManualModalOpen() then return end
 		if not HAS_FIREPROMPT then
-			F.notify("Tagih R" .. tostring(rid), "Sudah TP depan pintu! Tap tombol Tagih di layar.", 2.5)
+			F.notify("Tagih " .. lbl, "Sudah TP depan pintu! Tap tombol Tagih di layar.", 2.5)
 			return
 		end
-		local pr = F.findPromptForRoom(rid, { "tagih", "bayar", "sewa" }, 18)
-			or F.findPromptForRoom(rid, nil, 14)
-		if pr then
-			if pcall(fireproximityprompt, pr) then
-				ST.promptFired += 1
-				F.pushLog(("TP & Auto-Klik Tagih R%d -> Layar bayar dibuka!"):format(rid))
+		-- 4x retry prompt lintas-lahan (0.30s -> 1.55s) agar tidak meleset saat streaming Tanah Timur/Barat!
+		local delays = { 0.30, 0.38, 0.42, 0.45 }
+		for _, w in ipairs(delays) do
+			task.wait(w)
+			if not ST.alive or F.isManualModalOpen() or F.getOpenRepairScreen() then return end
+			local pr = F.findPromptForRoom(rid, { "tagih", "bayar", "sewa" }, 20)
+				or F.findPromptForRoom(rid, nil, 15)
+			if pr then
+				if pcall(fireproximityprompt, pr) then
+					ST.promptFired += 1
+					F.pushLog(("%sKamar %s -> Prompt Tagih diklik!"):format(queueLabel and (queueLabel .. " ") or "TP & Tagih ", lbl))
+					return
+				end
 			end
-		else
-			F.pushLog(("TP R%d selesai (prompt Tagih belum muncul / sudah ditagih staf)."):format(rid))
 		end
+		F.pushLog(("TP Kamar %s selesai (prompt Tagih belum muncul / sudah ditagih staf)."):format(lbl))
 	end)
 	return true
 end
@@ -1633,18 +1638,33 @@ function F.getErrandDetails(st)
 	return pkgRoom, binRoom, carryTxt
 end
 
--- PARSER TANGGAL & KODE KOTA KTP RESMI (Shared.Config.Applicants.Cities + Checks)
+-- PARSER TANGGAL (INDONESIA + ENGLISH + NUMERIC) & KODE KOTA KTP RESMI
 function F.parseIndoDateNum(str)
 	if type(str) ~= "string" then return nil end
-	local d, mStr, y = str:match("(%d%d?)%s+([A-Za-z]+)%s+(%d%d%d%d)")
-	if not (d and mStr and y) then return nil end
 	local months = {
-		januari = 1, februari = 2, pebruari = 2, maret = 3, april = 4, mei = 5, juni = 6,
-		juli = 7, agustus = 8, september = 9, oktober = 10, november = 11, nopember = 11, desember = 12,
+		januari = 1, january = 1, jan = 1,
+		februari = 2, pebruari = 2, february = 2, feb = 2,
+		maret = 3, march = 3, mar = 3,
+		april = 4, apr = 4,
+		mei = 5, may = 5,
+		juni = 6, june = 6, jun = 6,
+		juli = 7, july = 7, jul = 7,
+		agustus = 8, august = 8, agu = 8, aug = 8,
+		september = 9, sep = 9, sept = 9,
+		oktober = 10, october = 10, okt = 10, oct = 10,
+		november = 11, nopember = 11, nov = 11,
+		desember = 12, december = 12, des = 12, dec = 12,
 	}
-	local m = months[string.lower(mStr)]
-	if not m then return nil end
-	return tonumber(y) * 10000 + m * 100 + tonumber(d)
+	local d, mStr, y = str:match("(%d%d?)%s+([A-Za-z]+)%s+(%d%d%d%d)")
+	if d and mStr and y then
+		local m = months[string.lower(mStr)]
+		if m then return tonumber(y) * 10000 + m * 100 + tonumber(d) end
+	end
+	local d2, m2, y2 = str:match("(%d%d?)[/%-](%d%d?)[/%-](%d%d%d%d)")
+	if d2 and m2 and y2 then
+		return tonumber(y2) * 10000 + tonumber(m2) * 100 + tonumber(d2)
+	end
+	return nil
 end
 
 function F.getCityCodeMap()
@@ -1686,6 +1706,8 @@ function F.scanActiveChallengeGui(now)
 		or nil
 	if not target then
 		ST.payScamDetected = false
+		ST.ktpCheckedScr = nil
+		table.clear(ST.ktpCheckedKeys)
 		local rs, rTitle = F.getOpenRepairScreen()
 		if rs and (C.autoMinigameRepair or C.autoRepair) then
 			UI.scamBanner.Visible = true
@@ -1704,88 +1726,93 @@ function F.scanActiveChallengeGui(now)
 
 	local imgCfg = ST.cfgImages or {}
 	local badIds = {
-		[tostring(imgCfg.ktp_dasar_typo or 81065622591150)] = "TYPO 'PENGHUMI' -> TANDAI Judul kartu",
-		[tostring(imgCfg.lambang_palsu  or 106428949259296)] = "LAMBANG PALSU -> TANDAI Lambang",
-		[tostring(imgCfg.ktp_uv_palsu   or 85916799400515)]  = "KTP UV FOTOKOPI -> TANDAI Sinar UV",
-		[tostring(imgCfg.uang_uv_palsu  or 102976387225152)] = "UANG UV FOTOKOPI",
+		[tostring(imgCfg.ktp_dasar_typo or 81065622591150)] = { "TYPO 'PENGHUMI' -> TANDAI Judul kartu", "judul kartu" },
+		[tostring(imgCfg.lambang_palsu  or 106428949259296)] = { "LAMBANG PALSU -> TANDAI Lambang", "lambang" },
+		[tostring(imgCfg.ktp_uv_palsu   or 85916799400515)]  = { "KTP UV FOTOKOPI -> TANDAI Sinar UV", "sinar uv" },
+		[tostring(imgCfg.uang_uv_palsu  or 102976387225152)] = { "UANG UV FOTOKOPI", nil },
 	}
-	local hits, seenHit = {}, {}
-	local function addHit(msg)
+	local hits, seenHit, markKeys = {}, {}, {}
+	local function addHit(msg, chkKey)
 		if not seenHit[msg] then seenHit[msg] = true; table.insert(hits, msg) end
+		if chkKey then markKeys[chkKey] = true end
 	end
 
 	local isCheck = (target == csNode)
-	local todayNum, expNum, expStr, todayStr = nil, nil, nil, nil
+	if isCheck and ST.ktpCheckedScr ~= target then
+		ST.ktpCheckedScr = target
+		table.clear(ST.ktpCheckedKeys)
+	end
+	local todayNum, expNum, expStr = nil, nil, nil
 	local ktpCode3, ktpCityName = nil, nil
 	local cityMap = isCheck and F.getCityCodeMap() or nil
-	local lblList = isCheck and {} or nil
+	local ktpDates = isCheck and {} or nil
+	local checkBtns = isCheck and {} or nil
 
 	local okD, desc = pcall(target.GetDescendants, target)
 	if okD and type(desc) == "table" then
-		for i = 1, math.min(#desc, 380) do
+		for i = 1, math.min(#desc, 680) do
 			local o = desc[i]
 			if o:IsA("ImageLabel") or o:IsA("ImageButton") then
 				local okI, img = pcall(function() return tostring(o.Image or "") end)
 				if okI and img ~= "" then
 					local idNum = img:match("(%d+)")
-					if idNum and badIds[idNum] then addHit(badIds[idNum]) end
+					if idNum and badIds[idNum] then addHit(badIds[idNum][1], badIds[idNum][2]) end
 				end
 			elseif o:IsA("TextLabel") or o:IsA("TextButton") then
 				local okT, txt = pcall(function() return o.Text end)
 				if okT and type(txt) == "string" and #txt >= 3 then
 					local up = string.upper(txt)
-					if string.find(up, "FOTOKOPI", 1, true) then addHit("TULISAN FOTOKOPI (PALSU!)") end
-					if string.find(up, "PENGHUMI", 1, true) then addHit("TYPO PENGHUMI -> TANDAI Judul kartu") end
+					if string.find(up, "FOTOKOPI", 1, true) then addHit("TULISAN FOTOKOPI (PALSU!)", isCheck and "sinar uv" or nil) end
+					if string.find(up, "PENGHUMI", 1, true) then addHit("TYPO PENGHUMI -> TANDAI Judul kartu", "judul kartu") end
 					local lo = string.lower(txt)
-					if ST.oddPhrases[lo] then addHit("CERITA ANEH -> TANDAI Cerita") end
+					if ST.oddPhrases[lo] then addHit("CERITA ANEH -> TANDAI Cerita", "cerita") end
 					if isCheck and F.isDeepVisible(o, target) then
-						table.insert(lblList, { obj = o, txt = txt, lo = lo, up = up })
-						if string.find(lo, "hari ini", 1, true) then
-							local dn = F.parseIndoDateNum(txt)
-							if dn then todayNum, todayStr = dn, txt end
+						local cleanLo = lo:gsub("^%s+", ""):gsub("%s+$", "")
+						-- Catat tombol checklist kanan ("Masa berlaku", "Kode nomor", "Lambang", "Judul kartu", "Sinar UV", "Cerita")
+						if cleanLo == "masa berlaku" or cleanLo == "kode nomor" or cleanLo == "lambang" or cleanLo == "judul kartu" or cleanLo == "sinar uv" or cleanLo == "cerita" then
+							local btn = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
+							if btn then checkBtns[cleanLo] = btn end
+						end
+						local dn = F.parseIndoDateNum(txt)
+						if dn then
+							if string.find(lo, "hari ini", 1, true) or string.find(lo, "today", 1, true) then
+								todayNum = dn
+							else
+								-- Semua tanggal pada KTP ("Lahir" y=316 & "Berlaku s.d." y=428; label "Berlaku s.d." ada di gambar ktp_dasar!)
+								table.insert(ktpDates, { num = dn, txt = txt, y = o.AbsolutePosition.Y })
+							end
 						end
 						local c3 = txt:match("^%s*([A-Z][A-Z][A-Z])%-%d+")
 						if c3 then ktpCode3 = c3 end
-						local cityClean = lo:gsub("^%s+", ""):gsub("%s+$", "")
-						if cityMap[cityClean] then ktpCityName = cityClean end
+						if cityMap[cleanLo] then ktpCityName = cleanLo end
 					end
 				end
 			end
 		end
 	end
 
-	-- Cek Masa Berlaku (EXPIRED) & Kode Kota pada CheckScreen KTP (6/7 cek otomatis!)
-	if isCheck and lblList then
-		local berlakuLbl = nil
-		for _, item in ipairs(lblList) do
-			if string.find(item.lo, "berlaku", 1, true) and not string.find(item.lo, "masa berlaku", 1, true) then
-				local dn = F.parseIndoDateNum(item.txt)
-				if dn then expNum, expStr = dn, item.txt else berlakuLbl = item.obj end
-			end
-		end
-		if not expNum and berlakuLbl then
-			local by = berlakuLbl.AbsolutePosition.Y + berlakuLbl.AbsoluteSize.Y * 0.5
-			local bx = berlakuLbl.AbsolutePosition.X
-			local bestDx = math.huge
-			for _, item in ipairs(lblList) do
-				if item.obj ~= berlakuLbl then
-					local dn = F.parseIndoDateNum(item.txt)
-					if dn and not string.find(item.lo, "hari ini", 1, true) then
-						local iy = item.obj.AbsolutePosition.Y + item.obj.AbsoluteSize.Y * 0.5
-						local ix = item.obj.AbsolutePosition.X
-						if math.abs(iy - by) <= 22 and ix > bx and (ix - bx) < bestDx then
-							bestDx = ix - bx
-							expNum, expStr = dn, item.txt
-						end
-					end
-				end
-			end
-		end
+	-- Cek Masa Berlaku (tanggal posisi PALING BAWAH di KTP = Berlaku s.d., sesuai AssetLayout.ktp_dasar y=428 > lahir y=316!)
+	if isCheck and ktpDates and #ktpDates > 0 then
+		table.sort(ktpDates, function(a, b) return a.y > b.y end)
+		expNum, expStr = ktpDates[1].num, ktpDates[1].txt
 		if todayNum and expNum and expNum < todayNum then
-			addHit(("MASA BERLAKU EXPIRED (%s) -> TANDAI Masa berlaku"):format(tostring(expStr or "LEWAT")))
+			addHit(("MASA BERLAKU EXPIRED (%s) -> TANDAI Masa berlaku"):format(tostring(expStr)), "masa berlaku")
 		end
-		if ktpCode3 and ktpCityName and cityMap[ktpCityName] and ktpCode3 ~= cityMap[ktpCityName] then
-			addHit(("KODE NOMOR SALAH (%s != %s) -> TANDAI Kode nomor"):format(ktpCode3, cityMap[ktpCityName]))
+	end
+	if isCheck and ktpCode3 and ktpCityName and cityMap[ktpCityName] and ktpCode3 ~= cityMap[ktpCityName] then
+		addHit(("KODE NOMOR SALAH (%s != %s) -> TANDAI Kode nomor"):format(ktpCode3, cityMap[ktpCityName]), "kode nomor")
+	end
+
+	-- AUTO-CHECKLIST tombol "Tandai yang aneh" SEKALI per CheckScreen agar tidak pernah terlewat!
+	local autoMarked = false
+	if isCheck and checkBtns and not (UI.mainWin and UI.mainWin.Visible) then
+		for k in pairs(markKeys) do
+			if not ST.ktpCheckedKeys[k] and checkBtns[k] and F.isDeepVisible(checkBtns[k], target) then
+				ST.ktpCheckedKeys[k] = true
+				autoMarked = true
+				F.pushLog(("Auto-Tandai KTP: memilih checklist '%s' secara otomatis!"):format(k))
+				task.spawn(function() F.tapGuiObj(checkBtns[k], target, false) end)
+			end
 		end
 	end
 
@@ -1794,7 +1821,7 @@ function F.scanActiveChallengeGui(now)
 	if #hits > 0 then
 		UI.scamBanner.BackgroundColor3 = T.Red
 		UI.scamLbl.TextColor3 = Color3.new(1, 1, 1)
-		local suffix = isCheck and "  — TANDAI & KLIK TOLAK!" or "  — AUTO TOLAK / JANGAN TERIMA!"
+		local suffix = isCheck and (autoMarked and "  — [AUTO-CENTANG OK] KLIK TOLAK!" or "  — SUDAH DITANDAI / KLIK TOLAK!") or "  — AUTO TOLAK / JANGAN TERIMA!"
 		UI.scamLbl.Text = "PENIPU / PALSU TERDETEKSI: " .. table.concat(hits, " + ") .. suffix
 	else
 		UI.scamBanner.BackgroundColor3 = T.Card
@@ -3007,24 +3034,35 @@ function F.stepRemoteAutomations(now)
 				if F.buyNextRoom(C.buyLot, true) then return end
 			end
 
-			-- 7. Auto TP + Buka Tagihan Sewa (jeda otomatis saat PayScreen/CheckScreen/Receipt/RepairScreen terbuka + grace 1.8d setelah tutup)
-			if C.autoTpTagih and not F.isManualModalOpen() and not F.getOpenRepairScreen()
-				and (os.clock() - ST.lastModalClosedAt) >= 1.8 and (os.clock() - ST.lastTagihStep) >= 2.2 then
+			-- 7. Auto TP + Buka Tagihan Sewa TERSTRUKTUR (urut Lahan -> Lantai -> Kamar, skip rusak/usir, jeda aman saat PayScreen/Receipt buka!)
+			if C.autoTpTagih and C.autoTpAction and not F.isManualModalOpen() and not F.getOpenRepairScreen()
+				and (os.clock() - ST.lastModalClosedAt) >= 1.6 and (os.clock() - ST.lastTagihStep) >= 2.2 then
 				if type(st.Rooms) == "table" then
-					local dueIds = {}
+					local dueList = {}
 					local tNow = os.clock()
+					local pf = (ST.cfgLayout and tonumber(ST.cfgLayout.PerFloor)) or 8
 					for rId, rm in pairs(st.Rooms) do
-						if type(rm) == "table" and type(rm.Tenant) == "table" and rm.Tenant.Due and not rm.Tenant.Refuse then
+						local ten = type(rm) == "table" and type(rm.Tenant) == "table" and rm.Tenant or nil
+						if ten and ten.Due and not ten.Refuse and not ten.Broken then
 							local rid = tonumber(rm.Id or rId)
-							if rid and (ST.tagihCooldown[rid] or 0) <= tNow then table.insert(dueIds, rid) end
+							if rid and (ST.tagihCooldown[rid] or 0) <= tNow then
+								local lotId, locId = F.splitRoomId(rid)
+								local fl = math.floor((locId - 1) / pf) + 1
+								table.insert(dueList, { id = rid, lot = lotId, floor = fl, loc = locId })
+							end
 						end
 					end
-					table.sort(dueIds)
-					if #dueIds > 0 then
-						local rid = dueIds[1]
+					table.sort(dueList, function(a, b)
+						if a.lot ~= b.lot then return a.lot < b.lot end
+						if a.floor ~= b.floor then return a.floor < b.floor end
+						return a.loc < b.loc
+					end)
+					if #dueList > 0 then
+						local pick = dueList[1]
 						ST.lastTagihStep = tNow
-						ST.tagihCooldown[rid] = tNow + 12
-						F.tpAndCollectRoom(rid)
+						ST.tagihCooldown[pick.id] = tNow + 12
+						local qTag = ("Auto Tagih [1/%d • L%d Lt%d]"):format(#dueList, pick.lot, pick.floor)
+						F.tpAndCollectRoom(pick.id, qTag)
 						return
 					end
 				end
@@ -3427,7 +3465,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v3.1 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v3.2 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -3962,7 +4000,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.1", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.2", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -4165,8 +4203,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v3.1 aktif — Fix AutoLocalize RepairScreen ('Tambal pipa' + CanvasGroup) + Perbaiki Pipa & Buka Kunci 100% + Multi-Lot TP siap!")
-F.notify("AXAHUB — Simulator Bos Kos v3.1", "Aktif! Auto Repair Pipa & Buka Kunci (verified BK_GuiDump) + Multi-Lot TP siap.", 4)
+F.pushLog("BosKos Hub v3.2 aktif — KTP Expired + Auto-Checklist 6/7 + Auto Tagih Terstruktur (Lahan->Lantai->Kamar, 4x retry) + Repair Pipa/Kunci siap!")
+F.notify("AXAHUB — Simulator Bos Kos v3.2", "Aktif! KTP Expired + Auto-Checklist + Auto Tagih Terstruktur + Multi-Lot TP siap.", 4)
 
 do
 	local lastRefresh = 0
