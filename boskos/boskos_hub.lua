@@ -1,10 +1,11 @@
 --==========================================================
---  boskos_hub.lua (v3.2 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v3.3 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + AssetLayout.ktp_dasar + liveState + Client.Main):
---    + KTP EXPIRED & AUTO-CHECKLIST v3.2 (DEFAULT ON): deteksi Berlaku s.d. < Hari ini (teks tanggal bawah KTP, 100% tanpa label "Berlaku s.d." yang menyatu di gambar!) + otomatis centang tombol checklist yang aneh ("Masa berlaku", "Kode nomor", "Lambang", "Judul kartu", "Sinar UV", "Cerita")!
---    + AUTO TAGIH SEWA TERSTRUKTUR v3.2: urut rapi per Lahan -> Lantai -> Kamar (1..22, B1..B10, C1), 4x retry prompt lintas-lahan (anti streaming miss), skip kamar rusak/usir, & jeda aman saat PayScreen/Receipt buka!
---    + AUTO MINIGAME REPAIR (AutoLocalize "Tambal pipa" + CanvasGroup Pipa/Kunci/Dipan/Sinyal/Lampu) + MULTI-LOT TP O(1) + AUTO QR/TUNAI/KARTU + ANTI-STUCK JOYSTICK
+--    + 100% NATIVE MOBILE TOUCH (SendTouchEvent) + WORLDHUD HARD-LOCK v3.3:
+--        1) Pada perangkat mobile (TouchEnabled), SEMUA tap/gesek/tahan memakai SendTouchEvent(touchId, 0/1/2, x, y) -> NOL kursor mouse PC, NOL freeze joystick!
+--        2) WorldHud Hard-Lock: jika WorldHud.Visible == true (sedang jalan di luar), RepairScreen/VIM/Solver 100% MATI (fix false-trigger chat "Lampu mati" sebagai [GANTI LAMPU]!).
+--    + KTP EXPIRED & AUTO-CHECKLIST 6/7 + AUTO TAGIH SEWA TERSTRUKTUR + AUTO REPAIR PIPA/KUNCI/DIPAN/SINYAL/LAMPU + MULTI-LOT TP O(1) + AUTO QR/TUNAI/KARTU
 --==========================================================
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -191,6 +192,9 @@ local ST = {
 	vimLastX           = 0,
 	vimLastY           = 0,
 	vimUsedInModal     = false,
+	useTouchMode       = (S.UIS.TouchEnabled == true),
+	touchSeq           = 9100,
+	activeTouchId      = 0,
 	needJoyRestoreAt   = 0,
 	payCardBusy        = false,
 	payCashBusy        = false,
@@ -1155,10 +1159,25 @@ function F.matchRepairTitleIn(root)
 	return nil, nil
 end
 
+-- Hard-Lock: WorldHud.Visible == true berarti karakter sedang jalan di luar (BUKAN di dalam minigame/modal!)
+function F.isWorldHudVisible()
+	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	local jk = pg and pg:FindFirstChild("JuraganKost")
+	local canvas = jk and jk:FindFirstChild("Canvas")
+	local wh = canvas and canvas:FindFirstChild("WorldHud")
+	return wh ~= nil and wh.Visible == true
+end
+
 function F.getOpenRepairScreen(forceScan)
+	-- Jika WorldHud terlihat (sedang jalan di luar), MUSTAHIL ada RepairScreen aktif -> cegah false-trigger chat "Lampu/Pipa"!
+	if F.isWorldHudVisible() then
+		ST.repairCacheNode = nil
+		ST.repairCacheTitle = nil
+		return nil, nil
+	end
 	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	if not pg then return nil, nil end
-	-- O(1) Cache hit: hindari GetDescendants() 60fps di Delta iPad! (re-check judul bila frame-1 masih "REPAIR")
+	-- O(1) Cache hit: hindari scan berulang 60fps di Delta iPad! (re-check judul bila frame-1 masih "REPAIR")
 	local cn = ST.repairCacheNode
 	if cn and cn.Parent and cn:IsDescendantOf(pg) and F.isDeepVisible(cn, pg) then
 		if not ST.repairCacheTitle or ST.repairCacheTitle == "REPAIR" then
@@ -1174,42 +1193,14 @@ function F.getOpenRepairScreen(forceScan)
 		return nil, nil
 	end
 	ST.lastRepairScanAt = now
-	local candNames = { "RepairScreen", "Repair", "Repairs", "RepairFrame", "Minigame" }
-	-- 1. Cek langsung + rekursif di PlayerGui.JuraganKost (termasuk sibling/nested di bawah Canvas)
+	-- Hanya cari node RepairScreen asli di dalam PlayerGui.JuraganKost (terbukti 100% dari BK_GuiDump.txt!)
 	local jk = pg:FindFirstChild("JuraganKost")
 	if jk and (not jk:IsA("LayerCollector") or jk.Enabled) then
-		for _, nm in ipairs(candNames) do
-			local rs = jk:FindFirstChild(nm, true)
-			if rs and rs:IsA("GuiObject") and F.isDeepVisible(rs, jk) then
-				local t = F.matchRepairTitleIn(rs)
-				if nm == "RepairScreen" or t then
-					ST.repairCacheNode, ST.repairCacheTitle = rs, t or "REPAIR"
-					return rs, ST.repairCacheTitle
-				end
-			end
-		end
-	end
-	-- 2. Fallback: scan semua ScreenGui aktif di LocalPlayer.PlayerGui (skip BosKos_Hub) via nama RepairScreen atau 8 judul minigame!
-	for _, sg in ipairs(pg:GetChildren()) do
-		if sg:IsA("ScreenGui") and sg.Name ~= "BosKos_Hub" and sg.Enabled then
-			local rs = sg:FindFirstChild("RepairScreen", true)
-			if rs and F.isDeepVisible(rs, sg) then
-				local t = F.matchRepairTitleIn(rs)
-				ST.repairCacheNode, ST.repairCacheTitle = rs, t or "REPAIR"
-				return rs, ST.repairCacheTitle
-			end
-			local title, lbl = F.matchRepairTitleIn(sg)
-			if title and lbl then
-				local cur = lbl
-				local best = lbl.Parent or sg
-				while cur and cur.Parent and cur.Parent ~= sg do
-					if cur.Parent.Name == "Canvas" then best = cur; break end
-					best = cur
-					cur = cur.Parent
-				end
-				ST.repairCacheNode, ST.repairCacheTitle = best, title
-				return best, title
-			end
+		local rs = jk:FindFirstChild("RepairScreen", true)
+		if rs and rs:IsA("GuiObject") and F.isDeepVisible(rs, jk) then
+			local t = F.matchRepairTitleIn(rs)
+			ST.repairCacheNode, ST.repairCacheTitle = rs, t or "REPAIR"
+			return rs, ST.repairCacheTitle
 		end
 	end
 	return nil, nil
@@ -1839,8 +1830,9 @@ function F.scanActiveChallengeGui(now)
 	end
 end
 
-------------------- VIM SAFE GUARD (ANTI-STUCK MOBILE JOYSTICK!) -------------------
+------------------- NATIVE MOBILE TOUCH & VIM SAFE GUARD (NOL KURSOR MOUSE DI MOBILE!) -------------------
 function F.isAnyChallengeOpen()
+	if F.isWorldHudVisible() then return false end
 	return F.isManualModalOpen() or (F.getOpenRepairScreen() ~= nil)
 end
 
@@ -1851,18 +1843,25 @@ function F.vimClamp(x, y)
 	return math.clamp(math.floor(x + 0.5), 4, math.floor(vpX - 4)), math.clamp(math.floor(y + 0.5), 4, math.floor(vpY - 4))
 end
 
-function F.vimSafeMove(x, y)
-	if not S.VIM then return false end
-	if not F.isAnyChallengeOpen() or (UI.mainWin and UI.mainWin.Visible) then return false end
-	local cx, cy = F.vimClamp(x, y)
-	ST.vimLastX, ST.vimLastY, ST.vimUsedInModal = cx, cy, true
-	return pcall(function() S.VIM:SendMouseMoveEvent(cx, cy, game) end)
-end
-
 function F.vimSafePress(x, y)
 	if not S.VIM then return false end
 	if not F.isAnyChallengeOpen() or (UI.mainWin and UI.mainWin.Visible) then return false end
 	local cx, cy = F.vimClamp(x, y)
+	if ST.useTouchMode then
+		if ST.vimIsDown then F.vimSafeRelease(false) end
+		ST.touchSeq += 1
+		if ST.touchSeq > 99999 then ST.touchSeq = 9100 end
+		local tid = ST.touchSeq
+		local ok = pcall(function() S.VIM:SendTouchEvent(tid, 0, cx, cy) end)
+		if ok then
+			ST.activeTouchId = tid
+			ST.vimIsDown = true
+			ST.vimLastX, ST.vimLastY, ST.vimUsedInModal = cx, cy, true
+			return true
+		end
+		-- Fallback otomatis jika executor tidak menyediakan SendTouchEvent
+		ST.useTouchMode = false
+	end
 	ST.vimLastX, ST.vimLastY, ST.vimUsedInModal = cx, cy, true
 	local ok = pcall(function()
 		S.VIM:SendMouseMoveEvent(cx, cy, game)
@@ -1873,14 +1872,41 @@ function F.vimSafePress(x, y)
 	return ok
 end
 
+function F.vimSafeMove(x, y)
+	if not S.VIM then return false end
+	if not F.isAnyChallengeOpen() or (UI.mainWin and UI.mainWin.Visible) then return false end
+	local cx, cy = F.vimClamp(x, y)
+	if ST.useTouchMode then
+		if not ST.vimIsDown or ST.activeTouchId <= 0 then
+			return F.vimSafePress(cx, cy)
+		end
+		ST.vimLastX, ST.vimLastY, ST.vimUsedInModal = cx, cy, true
+		return pcall(function() S.VIM:SendTouchEvent(ST.activeTouchId, 1, cx, cy) end)
+	end
+	ST.vimLastX, ST.vimLastY, ST.vimUsedInModal = cx, cy, true
+	return pcall(function() S.VIM:SendMouseMoveEvent(cx, cy, game) end)
+end
+
 function F.vimSafeRelease(moveNeutral)
-	if not S.VIM then ST.vimIsDown = false; return end
+	if not S.VIM then ST.vimIsDown = false; ST.activeTouchId = 0; return end
+	if ST.useTouchMode then
+		if ST.vimIsDown and ST.activeTouchId > 0 then
+			local tid, rx, ry = ST.activeTouchId, ST.vimLastX, ST.vimLastY
+			ST.vimIsDown = false
+			ST.activeTouchId = 0
+			pcall(function() S.VIM:SendTouchEvent(tid, 2, rx, ry) end)
+		else
+			ST.vimIsDown = false
+			ST.activeTouchId = 0
+		end
+		-- Mobile Touch: JANGAN PERNAH kirim SendMouseMoveEvent (cegah kursor mouse putih muncul!)
+		return
+	end
 	if ST.vimIsDown then
 		local rx, ry = ST.vimLastX, ST.vimLastY
 		ST.vimIsDown = false
 		pcall(function() S.VIM:SendMouseButtonEvent(rx, ry, 0, false, game, 1) end)
 	end
-	-- Pindahkan ke pojok netral kanan-atas HANYA saat modal sudah tutup (anti menarik bingkai kuning QR ke pojok!)
 	if moveNeutral then
 		local cam = workspace.CurrentCamera
 		local vpX = (cam and cam.ViewportSize.X) or 1024
@@ -3465,7 +3491,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v3.2 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v3.3 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -4000,7 +4026,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.2", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.3", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -4203,8 +4229,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v3.2 aktif — KTP Expired + Auto-Checklist 6/7 + Auto Tagih Terstruktur (Lahan->Lantai->Kamar, 4x retry) + Repair Pipa/Kunci siap!")
-F.notify("AXAHUB — Simulator Bos Kos v3.2", "Aktif! KTP Expired + Auto-Checklist + Auto Tagih Terstruktur + Multi-Lot TP siap.", 4)
+F.pushLog("BosKos Hub v3.3 aktif — 100% Native Mobile Touch (SendTouchEvent, NOL kursor mouse!) + WorldHud Hard-Lock + KTP 6/7 + Auto Tagih siap!")
+F.notify("AXAHUB — Simulator Bos Kos v3.3", "Aktif! Native Mobile Touch (NOL Mouse Cursor) + WorldHud Hard-Lock siap.", 4)
 
 do
 	local lastRefresh = 0
