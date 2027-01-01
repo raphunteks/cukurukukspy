@@ -1,11 +1,12 @@
 --==========================================================
---  boskos_hub.lua (v4.1 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v4.2 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
---  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + BK_GuiDump 2.txt + AssetLayout.ktp_dasar + liveState + Client.Main):
---    + AUTO TP CALON PENGHUNI & BUKA KTP v4.1 (DEFAULT ON di Toggle #3: AUTO TP MENAGIH, REPAIR & CALON):
---        1) Saat `srvState.Waiting` aktif & ada kamar kosong (dan tidak ada layar Bayar/KTP/Repair buka), otomatis TP tepat ke gerbang/Calon Penghuni + picu prompt 'Selamat datang / Calon penghuni' -> buka CheckScreen KTP!
---        2) Begitu CheckScreen terbuka, Auto Senter UV v4.0 + Scanner KTP 6/7 langsung memindai & auto-centang otomatis!
---    + AUTO SENTER UV KTP + TAB OTOMASI 9 TOGGLE RAPI + FIX KUITANSI ANTI MACET MANUAL + FIX FOTOKOPI PAYCASH + FIX GESEK KARTU 2X + PANEL BOS BOLEH TERBUKA + MULTI-LOT TP O(1)
+--  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + BK_GuiDump 2.txt + BK_GuiDump 3.txt + liveState + Client.Main):
+--    + AUTO TANYA (2) & DETEKSI 'CERITA TIDAK MASUK AKAL' v4.2 (100% GROUND-TRUTH BK_GuiDump 3.txt + Shared.Config.Applicants!):
+--        1) Otomatis klik 'TANYA (2)' / pilih pertanyaan ('Sehari-hari ngapain?', 'Pulang jam berapa?', 'Kenapa pindah kost?') saat CheckScreen aktif agar jawaban aneh (27 odd phrases) muncul!
+--        2) Substring-safe matching + persist `ST.ktpStoryOdd` (tidak hilang walau jawaban #2 menimpa gelembung) -> langsung auto-centang 'Cerita' di daftar 'Tandai yang janggal'!
+--        3) Otomatis berhenti saat hasil modal ('KEMBALI KE KOST' / 'Penipu ketahuan!') terbuka atau 'TANYA (0)' habis!
+--    + AUTO TP CALON PENGHUNI + AUTO SENTER UV KTP + TAB OTOMASI 9 TOGGLE RAPI + FIX KUITANSI ANTI MACET + FIX FOTOKOPI PAYCASH + FIX GESEK KARTU 2X + MULTI-LOT TP O(1)
 --==========================================================
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -222,6 +223,10 @@ local ST = {
 	ktpUvLastTry       = 0,
 	ktpUvResult        = nil,
 	ktpUvClosed        = false,
+	ktpStoryOdd        = false,
+	ktpAskTries        = 0,
+	ktpAskLastTry      = 0,
+	ktpAskedQs         = {},
 	lastCardTryAt      = 0,
 	cardSwipeDur       = 0.58,
 	cardAttempts       = 0,
@@ -1813,6 +1818,10 @@ function F.scanActiveChallengeGui(now)
 		ST.ktpUvLastTry = 0
 		ST.ktpUvResult = nil
 		ST.ktpUvClosed = false
+		ST.ktpStoryOdd = false
+		ST.ktpAskTries = 0
+		ST.ktpAskLastTry = 0
+		table.clear(ST.ktpAskedQs)
 		local rs, rTitle = F.getOpenRepairScreen()
 		if rs and (C.autoMinigameRepair or C.autoRepair) then
 			UI.scamBanner.Visible = true
@@ -1848,11 +1857,16 @@ function F.scanActiveChallengeGui(now)
 		ST.ktpUvLastTry = 0
 		ST.ktpUvResult = nil
 		ST.ktpUvClosed = false
+		ST.ktpStoryOdd = false
+		ST.ktpAskTries = 0
+		ST.ktpAskLastTry = 0
+		table.clear(ST.ktpAskedQs)
 	end
 	local idUvPalsu  = tostring(imgCfg.ktp_uv_palsu or 85916799400515)
 	local idUvAsli   = tostring(imgCfg.ktp_uv_asli  or 77498878360819)
 	local idSenterUv = tostring(imgCfg.senter_uv    or 81440968836627)
 	local uvBtn, uvLensOpen = nil, false
+	local tanyaBtn, tanyaLeft, qBtn, qKey, resultOpen = nil, 0, nil, nil, false
 	local todayNum, expNum, expStr = nil, nil, nil
 	local ktpCode3, ktpCityName = nil, nil
 	local cityMap = isCheck and F.getCityCodeMap() or nil
@@ -1908,9 +1922,44 @@ function F.scanActiveChallengeGui(now)
 					end
 					if string.find(up, "PENGHUMI", 1, true) then addHit("TYPO PENGHUMI -> TANDAI Judul kartu", "judul kartu") end
 					local lo = string.lower(txt)
-					if ST.oddPhrases[lo] then addHit("CERITA ANEH -> TANDAI Cerita", "cerita") end
+					local cleanLo = lo:gsub("<[^>]+>", ""):gsub("^%s+", ""):gsub("%s+$", "")
+					if ST.oddPhrases[lo] or ST.oddPhrases[cleanLo] then
+						if isCheck then ST.ktpStoryOdd = true end
+						addHit("CERITA ANEH -> TANDAI Cerita", "cerita")
+					elseif isCheck and #cleanLo >= 24 then
+						for phrase in pairs(ST.oddPhrases) do
+							if string.find(cleanLo, phrase, 1, true) then
+								ST.ktpStoryOdd = true
+								addHit("CERITA ANEH -> TANDAI Cerita", "cerita")
+								break
+							end
+						end
+					end
 					if isCheck and F.isDeepVisible(o, target) then
-						local cleanLo = lo:gsub("^%s+", ""):gsub("%s+$", "")
+						if cleanLo == "kembali ke kost" or cleanLo == "kembali ke kos" or string.find(cleanLo, "penipu ketahuan", 1, true) then
+							resultOpen = true
+						end
+						-- Deteksi tombol TANYA (N) (BK_GuiDump 3.txt L333: Label text="TANYA (2)")
+						local tCnt = cleanLo:match("^tanya%s*%((%d+)%)")
+						if tCnt then
+							local tb = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
+							if tb and F.isDeepVisible(tb, target) then
+								tanyaBtn = tb
+								tanyaLeft = tonumber(tCnt) or 0
+							end
+						end
+						-- Deteksi tombol pilihan pertanyaan (Work / Hours / Move dari Shared.Config.Applicants.Questions)
+						if not qBtn and (string.find(cleanLo, "sehari-hari ngapain", 1, true)
+							or string.find(cleanLo, "pulang jam berapa", 1, true)
+							or string.find(cleanLo, "kenapa pindah kost", 1, true)
+							or string.find(cleanLo, "kenapa pindah kos", 1, true)) then
+							if not ST.ktpAskedQs[cleanLo] then
+								local qb = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
+								if qb and F.isDeepVisible(qb, target) then
+									qBtn, qKey = qb, cleanLo
+								end
+							end
+						end
 						-- Catat tombol checklist kanan ("Masa berlaku", "Kode nomor", "Lambang", "Judul kartu", "Sinar UV", "Cerita")
 						if cleanLo == "masa berlaku" or cleanLo == "kode nomor" or cleanLo == "lambang" or cleanLo == "judul kartu" or cleanLo == "sinar uv" or cleanLo == "cerita" then
 							local btn = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
@@ -1946,27 +1995,48 @@ function F.scanActiveChallengeGui(now)
 		addHit(("KODE NOMOR SALAH (%s != %s) -> TANDAI Kode nomor"):format(ktpCode3, cityMap[ktpCityName]), "kode nomor")
 	end
 
-	-- AUTO SENTER UV KTP (BK_GuiDump 2.txt: klik senter_uv otomatis agar Lens menyala & deteksi ktp_uv_palsu vs ktp_uv_asli!)
+	-- AUTO SENTER UV KTP + AUTO TANYA (2) CERITA (BK_GuiDump 2.txt & 3.txt)
 	if isCheck then
 		if ST.ktpUvResult == "palsu" then
 			addHit("KTP UV FOTOKOPI -> TANDAI Sinar UV", "sinar uv")
 		end
-		if ST.ktpUvResult == nil and uvBtn and not uvLensOpen and ST.ktpUvTries < 2 and (now - ST.ktpUvLastTry) >= 0.55 then
-			ST.ktpUvTries += 1
-			ST.ktpUvLastTry = now
-			local useTouchFallback = (ST.ktpUvTries >= 2)
-			F.pushLog(("Auto Senter UV: menyalakan senter UV KTP (#%d)..."):format(ST.ktpUvTries))
-			task.spawn(function() F.tapGuiObj(uvBtn, target, useTouchFallback) end)
-		elseif ST.ktpUvResult ~= nil and uvLensOpen and uvBtn and not ST.ktpUvClosed and (now - ST.ktpUvLastTry) >= 0.35 then
-			ST.ktpUvClosed = true
-			F.pushLog(("Auto Senter UV: hasil KTP UV = %s -> mematikan senter agar KTP terbaca bersih."):format(string.upper(ST.ktpUvResult)))
-			task.spawn(function() F.tapGuiObj(uvBtn, target, false) end)
+		if ST.ktpStoryOdd then
+			addHit("CERITA ANEH -> TANDAI Cerita", "cerita")
+		end
+		if not resultOpen then
+			if ST.ktpUvResult == nil and uvBtn and not uvLensOpen and ST.ktpUvTries < 2 and (now - ST.ktpUvLastTry) >= 0.55 then
+				ST.ktpUvTries += 1
+				ST.ktpUvLastTry = now
+				local useTouchFallback = (ST.ktpUvTries >= 2)
+				F.pushLog(("Auto Senter UV: menyalakan senter UV KTP (#%d)..."):format(ST.ktpUvTries))
+				task.spawn(function() F.tapGuiObj(uvBtn, target, useTouchFallback) end)
+			elseif ST.ktpUvResult ~= nil and uvLensOpen and uvBtn and not ST.ktpUvClosed and (now - ST.ktpUvLastTry) >= 0.35 then
+				ST.ktpUvClosed = true
+				F.pushLog(("Auto Senter UV: hasil KTP UV = %s -> mematikan senter agar KTP terbaca bersih."):format(string.upper(ST.ktpUvResult)))
+				task.spawn(function() F.tapGuiObj(uvBtn, target, false) end)
+			end
+			-- AUTO TANYA (2): otomatis tanya calon penghuni agar 27 frasa 'Cerita tidak masuk akal' terungkap & langsung dicentang!
+			if not ST.ktpStoryOdd and ST.ktpAskTries < 6 and (now - ST.ktpAskLastTry) >= 0.65 then
+				if qBtn and qKey then
+					ST.ktpAskedQs[qKey] = true
+					ST.ktpAskTries += 1
+					ST.ktpAskLastTry = now
+					F.pushLog(("Auto Tanya KTP: memilih pertanyaan '%s'..."):format(qKey))
+					task.spawn(function() F.tapGuiObj(qBtn, target, false) end)
+				elseif tanyaBtn and tanyaLeft > 0 then
+					ST.ktpAskTries += 1
+					ST.ktpAskLastTry = now
+					local useTouch = (ST.ktpAskTries >= 3)
+					F.pushLog(("Auto Tanya KTP: klik 'TANYA (%d)' (#%d)..."):format(tanyaLeft, ST.ktpAskTries))
+					task.spawn(function() F.tapGuiObj(tanyaBtn, target, useTouch) end)
+				end
+			end
 		end
 	end
 
 	-- AUTO-CHECKLIST tombol "Tandai yang aneh" SEKALI per CheckScreen (jalan walau panel BOS terbuka!)
 	local autoMarked = false
-	if isCheck and checkBtns then
+	if isCheck and checkBtns and not resultOpen then
 		for k in pairs(markKeys) do
 			if not ST.ktpCheckedKeys[k] and checkBtns[k] and F.isDeepVisible(checkBtns[k], target) then
 				ST.ktpCheckedKeys[k] = true
@@ -1994,8 +2064,9 @@ function F.scanActiveChallengeGui(now)
 				or " • Auto Kartu/Tunai/QR SIAP (Panel BOS boleh tetap terbuka)"
 			modeHint = "PayScreen aktif" .. autoHint .. " (MinTime: Kartu/QR >=2s, Tunai >=0.8s)"
 		else
-			local uvTag = (ST.ktpUvResult == "asli") and "UV: ASLI" or "Memindai Senter UV..."
-			modeHint = ("CheckScreen aktif • 6/7 Cek Otomatis AMAN (%s, Masa berlaku, Kode kota, Lambang, Judul, Cerita) — tinggal cek FOTO!"):format(uvTag)
+			local uvTag = (ST.ktpUvResult == "asli") and "UV: ASLI" or "Memindai UV..."
+			local storyTag = (tanyaLeft > 0 and not resultOpen) and ("Menanya TANYA(" .. tostring(tanyaLeft) .. ")...") or "Cerita: AMAN"
+			modeHint = ("CheckScreen aktif • 6/7 Cek Otomatis (%s, %s, Masa berlaku, Kode kota, Lambang, Judul) — tinggal cek FOTO!"):format(uvTag, storyTag)
 		end
 		UI.scamLbl.Text = "SCANNER ANTI-PENIPU: " .. modeHint
 	end
@@ -4015,7 +4086,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v4.1 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v4.2 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -4540,7 +4611,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v4.1", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v4.2", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -4743,8 +4814,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v4.1 aktif — Auto TP Calon Penghuni & Buka KTP (DEFAULT ON di Toggle #3) + Auto Senter UV KTP + Tab Otomasi 9 Toggle!")
-F.notify("AXAHUB — Simulator Bos Kos v4.1", "Aktif! Auto TP Menagih, Repair & Calon Penghuni (Buka KTP) + Auto Senter UV aktif.", 4)
+F.pushLog("BosKos Hub v4.2 aktif — Auto Tanya (TANYA 2->0) & Deteksi 'Cerita tidak masuk akal' (27 frasa + auto-centang Cerita) + Auto Senter UV + Auto TP Calon!")
+F.notify("AXAHUB — Simulator Bos Kos v4.2", "Aktif! Auto Tanya KTP + Auto-Centang 'Cerita' & 'Sinar UV' + Auto TP Calon Penghuni.", 4)
 
 do
 	local lastRefresh = 0
