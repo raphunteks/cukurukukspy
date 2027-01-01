@@ -1,12 +1,12 @@
 --==========================================================
---  boskos_hub.lua (v3.6 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v3.7 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + AssetLayout.ktp_dasar + liveState + Client.Main):
---    + AUTO TOUCH / KLIK TETAP JALAN SAAT PANEL BOS TERBUKA v3.6:
---        1) Hapus semua blokir `UI.mainWin.Visible` pada PayCard, PayCash, PayQR, Kuitansi, Cutscene, KTP Auto-Checklist, 8 Visual Repair Solver, & Nanti!
---        2) Smart DisplayOrder Pass-Through: saat Native Mobile Touch / drag menyentuh koordinat di balik panel BOS yang terbuka, `DisplayOrder` sementara turun ke -5 (anti salah klik tombol BOS, tanpa menutup panel) lalu otomatis balik ke 60 saat lepas!
---        3) Upgrade `F.findNantiButton` pakai `F.getButtonAllTextUp` (tahan jebakan `Face.Label` kosong + batas 450 node).
---    + AUTO KUITANSI ('Topi Pelunasan'->'SELESAI') & SKIP CUTSCENE ('LEWATI') + AUTO TP TAGIH (DEFAULT ON) + 100% NATIVE MOBILE TOUCH + WORLDHUD HARD-LOCK + KTP 6/7 + MULTI-LOT TP O(1)
+--    + FIX GESEK KARTU 2X / SALDO TIDAK CUKUP v3.7 (100% FIXED!):
+--        1) Fix silent crash `math.clamp(min > max)` saat kartu masih di posisi bawah (tidak lagi membakar `cardAttempts` sampai mentok 6)!
+--        2) Auto-reset `cardAttempts = 0` & `cardSwipeDur = 0.58` saat ganti kartu #2 / pasca-PIN / LCD "SALDO TIDAK CUKUP" / "DITOLAK" + cek stabilitas posisi kartu sebelum gesek!
+--        3) Update `lastCardTryAt` SETELAH swipe/hold selesai + filter kartu aktif (`ImageTransparency < 0.5`, prioritas teratas di reader, batas 550 node) + 1-frame `RenderStepped:Wait()` saat `DisplayOrder` pass-through!
+--    + PANEL BOS BOLEH TETAP TERBUKA + AUTO KUITANSI ('Topi Pelunasan'->'SELESAI') & SKIP CUTSCENE ('LEWATI') + AUTO TP TAGIH (DEFAULT ON) + 100% NATIVE MOBILE TOUCH + WORLDHUD HARD-LOCK + KTP 6/7 + MULTI-LOT TP O(1)
 --==========================================================
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -215,6 +215,10 @@ local ST = {
 	cardSwipeDur       = 0.58,
 	cardAttempts       = 0,
 	lastCardScreen     = nil,
+	lastCardImgId      = nil,
+	lastCardPosY       = nil,
+	cardStableSince    = 0,
+	lastSaldoResetAt   = 0,
 	repairCooldown     = {},
 	cleanCooldown      = {},
 	tagihCooldown      = {},
@@ -1853,14 +1857,16 @@ function F.isPointInsideMainWin(x, y)
 end
 
 function F.ensureTouchPassThrough(cx, cy)
-	if ST.vimLoweredGui then return end
+	if ST.vimLoweredGui then return false end
 	if UI.gui and F.isPointInsideMainWin(cx, cy) then
 		local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
 		local jk = pg and pg:FindFirstChild("JuraganKost")
 		local jkOrd = (jk and jk:IsA("ScreenGui") and jk.DisplayOrder) or 0
 		UI.gui.DisplayOrder = math.min(-5, jkOrd - 1)
 		ST.vimLoweredGui = true
+		return true
 	end
+	return false
 end
 
 function F.restoreGuiDisplayOrder()
@@ -1874,9 +1880,13 @@ function F.vimSafePress(x, y)
 	if not S.VIM then return false end
 	if not F.isAnyChallengeOpen() then return false end
 	local cx, cy = F.vimClamp(x, y)
-	F.ensureTouchPassThrough(cx, cy)
+	local loweredNow = F.ensureTouchPassThrough(cx, cy)
+	if loweredNow then pcall(function() S.RunService.RenderStepped:Wait() end) end
 	if ST.useTouchMode then
-		if ST.vimIsDown then F.vimSafeRelease(false); F.ensureTouchPassThrough(cx, cy) end
+		if ST.vimIsDown then
+			F.vimSafeRelease(false)
+			if F.ensureTouchPassThrough(cx, cy) then pcall(function() S.RunService.RenderStepped:Wait() end) end
+		end
 		ST.touchSeq += 1
 		if ST.touchSeq > 99999 then ST.touchSeq = 9100 end
 		local tid = ST.touchSeq
@@ -2013,36 +2023,67 @@ function F.inspectPayCardUi(ps)
 		[tostring(imgCfg.kartu_celeng or 135807848583111)] = true,
 	}
 	local readerId = tostring(imgCfg.mesin_kartu or 76233448127420)
-	local holdBtn, cardObj, readerObj, lcdUp = nil, nil, nil, ""
+	local holdBtn, swapBtn, readerObj, lcdUp = nil, nil, nil, ""
+	local cardCands = {}
 	local okD, desc = pcall(ps.GetDescendants, ps)
-	if not (okD and type(desc) == "table") then return nil, nil, nil, "" end
-	for i = 1, math.min(#desc, 350) do
+	if not (okD and type(desc) == "table") then return nil, nil, nil, "", nil, nil end
+	for i = 1, math.min(#desc, 550) do
 		local o = desc[i]
 		if o:IsA("GuiObject") and F.isDeepVisible(o, ps) then
 			if o:IsA("ImageLabel") or o:IsA("ImageButton") then
 				local okI, img = pcall(function() return tostring(o.Image or "") end)
 				local idNum = okI and img:match("(%d+)") or nil
 				if idNum and cardIds[idNum] and o.AbsoluteSize.X >= 30 and o.AbsoluteSize.Y >= 30 then
-					cardObj = (o.Parent and o.Parent:IsA("GuiButton") and F.isDeepVisible(o.Parent, ps)) and o.Parent or o
+					local okTr, tr = pcall(function() return o.ImageTransparency end)
+					if not okTr or (tonumber(tr) or 0) < 0.5 then
+						local node = (o.Parent and o.Parent:IsA("GuiButton") and F.isDeepVisible(o.Parent, ps)) and o.Parent or o
+						table.insert(cardCands, {
+							obj = node, id = idNum,
+							y = node.AbsolutePosition.Y,
+							area = node.AbsoluteSize.X * node.AbsoluteSize.Y,
+							z = node.ZIndex or 0,
+						})
+					end
 				elseif idNum and idNum == readerId and o.AbsoluteSize.Y >= 120 then
 					readerObj = o
 				end
 			elseif o:IsA("TextButton") or o:IsA("TextLabel") then
 				local okT, txt = pcall(function() return tostring(o.Text or "") end)
-				if okT and #txt >= 4 then
+				if okT and #txt >= 3 then
 					local up = string.upper(txt)
 					if string.find(up, "TUTUP MATA", 1, true) then
 						local b = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
 						if b and F.isDeepVisible(b, ps) then holdBtn = b end
+					elseif string.find(up, "GANTI KARTU", 1, true) or string.find(up, "KARTU LAIN", 1, true) then
+						local b = o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton")
+						if b and F.isDeepVisible(b, ps) then swapBtn = b end
+						lcdUp = lcdUp .. " " .. up
 					elseif string.find(up, "GESEK KARTU", 1, true) or string.find(up, "TERLALU CEPAT", 1, true)
-						or string.find(up, "TERLALU LAMBAT", 1, true) or string.find(up, "MASUKKAN PIN", 1, true) then
+						or string.find(up, "TERLALU LAMBAT", 1, true) or string.find(up, "MASUKKAN PIN", 1, true)
+						or string.find(up, "SALDO", 1, true) or string.find(up, "CUKUP", 1, true)
+						or string.find(up, "DITOLAK", 1, true) or string.find(up, "GAGAL", 1, true)
+						or string.find(up, "GANTI", 1, true) or string.find(up, "PROSES", 1, true)
+						or string.find(up, "MEMBACA", 1, true) or string.find(up, "TUNGGU", 1, true)
+						or string.find(up, "COBA", 1, true) then
 						lcdUp = lcdUp .. " " .. up
 					end
 				end
 			end
 		end
 	end
-	return holdBtn, cardObj, readerObj, lcdUp
+	local cardObj, cardImgId = nil, nil
+	if #cardCands == 1 then
+		cardObj, cardImgId = cardCands[1].obj, cardCands[1].id
+	elseif #cardCands > 1 then
+		-- Pilih kartu aktif terbaik: prioritas paling atas (siap digesek di atas reader, bukan kartu lama di bawah!)
+		table.sort(cardCands, function(a, b)
+			if math.abs(a.y - b.y) > 24 then return a.y < b.y end
+			if a.z ~= b.z then return a.z > b.z end
+			return a.area > b.area
+		end)
+		cardObj, cardImgId = cardCands[1].obj, cardCands[1].id
+	end
+	return holdBtn, cardObj, readerObj, lcdUp, cardImgId, swapBtn
 end
 
 -- Anti-Double-Hit: picu HANYA 1 sinyal pertama yang punya koneksi aktif (cegah klik ganda di Palu Dipan!)
@@ -2083,6 +2124,10 @@ function F.stepPayCardGui(now)
 		ST.payScreenSeenAt = 0
 		ST.lastCardScreen = nil
 		ST.cardAttempts = 0
+		ST.lastCardImgId = nil
+		ST.lastCardPosY = nil
+		ST.cardStableSince = 0
+		ST.lastSaldoResetAt = 0
 		return
 	end
 	if ST.lastCardScreen ~= ps then
@@ -2090,13 +2135,97 @@ function F.stepPayCardGui(now)
 		ST.payScreenSeenAt = now
 		ST.cardAttempts = 0
 		ST.cardSwipeDur = 0.58
+		ST.lastCardImgId = nil
+		ST.lastCardPosY = nil
+		ST.cardStableSince = 0
+		ST.lastSaldoResetAt = 0
 	end
 	if not C.autoPayCard or ST.payCardBusy or ST.payScamDetected then return end
 	if (now - ST.payScreenSeenAt) < 0.38 then return end
-	if (now - ST.lastCardTryAt) < 0.75 then return end
+	if (now - ST.lastCardTryAt) < 0.65 then return end
 
-	local holdBtn, cardObj, readerObj, lcdUp = F.inspectPayCardUi(ps)
-	if not holdBtn and not cardObj then return end
+	local holdBtn, cardObj, readerObj, lcdUp, cardImgId, swapBtn = F.inspectPayCardUi(ps)
+	if not holdBtn and not swapBtn and not cardObj then return end
+
+	-- Jika ada tombol "Ganti Kartu" / "Kartu Lain" -> klik otomatis & reset counter kartu ke-2!
+	if swapBtn and F.isDeepVisible(swapBtn, ps) and not holdBtn then
+		ST.payCardBusy = true
+		ST.cardAttempts = 0
+		ST.cardSwipeDur = 0.58
+		ST.lastCardPosY = nil
+		task.spawn(function()
+			pcall(function()
+				F.pushLog("Auto PayCard: klik 'Ganti Kartu' untuk gesek kartu ke-2...")
+				F.tapGuiObj(swapBtn, ps, false)
+				task.wait(0.45)
+			end)
+			ST.lastCardTryAt = os.clock()
+			ST.payCardBusy = false
+		end)
+		return
+	end
+
+	-- Deteksi kartu ke-2 (ID gambar berubah) -> reset hitungan & durasi gesek agar mulai mulus dari 0.58s!
+	if cardImgId and ST.lastCardImgId and cardImgId ~= ST.lastCardImgId then
+		ST.lastCardImgId = cardImgId
+		ST.cardAttempts = 0
+		ST.cardSwipeDur = 0.58
+		ST.lastCardPosY = nil
+		ST.cardStableSince = now
+		F.pushLog("Auto PayCard: kartu ke-2 terdeteksi -> reset hitungan & gesek ulang mulus (0.58s)!")
+	elseif cardImgId and not ST.lastCardImgId then
+		ST.lastCardImgId = cardImgId
+	end
+
+	-- Deteksi LCD sedang proses / membaca -> tunggu tanpa membakar cardAttempts
+	if not holdBtn and (string.find(lcdUp, "PROSES", 1, true) or string.find(lcdUp, "MEMBACA", 1, true) or string.find(lcdUp, "TUNGGU", 1, true)) then
+		return
+	end
+
+	-- Deteksi LCD "SALDO TIDAK CUKUP" / "DITOLAK" / "GANTI" -> reset hitungan & beri jeda animasi kartu ke-2!
+	local isSaldoFail = string.find(lcdUp, "SALDO", 1, true) or string.find(lcdUp, "TIDAK CUKUP", 1, true)
+		or string.find(lcdUp, "DITOLAK", 1, true) or string.find(lcdUp, "GANTI", 1, true)
+	if not holdBtn and isSaldoFail and (now - ST.lastSaldoResetAt) >= 1.6 then
+		ST.lastSaldoResetAt = now
+		ST.cardAttempts = 0
+		ST.cardSwipeDur = 0.58
+		ST.lastCardPosY = nil
+		ST.cardStableSince = now
+		ST.lastCardTryAt = now + 0.35
+		F.pushLog("Auto PayCard: saldo kurang/ditolak -> reset hitungan, siap gesek kartu ke-2!")
+		return
+	end
+
+	-- Pra-cek kesiapan kartu (SEBELUM increment cardAttempts!): tunggu sampai kartu berada di atas & diam (tidak sedang animasi!)
+	if not holdBtn and cardObj and F.isDeepVisible(cardObj, ps) then
+		local _, syChk = F.guiCenterScreen(cardObj, 0.55, 0.50)
+		local camChk = workspace.CurrentCamera
+		local vpYChk = (camChk and camChk.ViewportSize.Y) or 768
+		local _, iyChk = F.guiInsetFor()
+		-- 1) Kartu masih di bagian bawah layar / bawah reader -> tunggu kembali ke posisi siap gesek
+		if (math.floor(vpYChk - 12) - syChk) < 85 then
+			ST.lastCardPosY = syChk
+			ST.cardStableSince = now
+			return
+		end
+		if readerObj and F.isDeepVisible(readerObj, ps) then
+			local rTopChk = readerObj.AbsolutePosition.Y + iyChk
+			if syChk > rTopChk + readerObj.AbsoluteSize.Y * 0.58 then
+				ST.lastCardPosY = syChk
+				ST.cardStableSince = now
+				return
+			end
+		end
+		-- 2) Kartu masih bergerak (slide-in kartu ke-2 atau reset ke atas) -> tunggu diam >= 0.14s
+		if ST.lastCardPosY == nil or math.abs(syChk - ST.lastCardPosY) > 8 then
+			ST.lastCardPosY = syChk
+			ST.cardStableSince = now
+			return
+		end
+		if (now - ST.cardStableSince) < 0.14 then
+			return
+		end
+	end
 
 	ST.payCardBusy = true
 	ST.lastCardTryAt = now
@@ -2119,32 +2248,41 @@ function F.stepPayCardGui(now)
 				else
 					F.fireBtnSignals(holdBtn, { "MouseButton1Up" })
 				end
+				-- Reset counter setelah PIN selesai (bila setelah PIN saldo kurang & keluar kartu ke-2 -> langsung siap gesek fresh!)
+				ST.cardAttempts = 0
+				ST.cardSwipeDur = 0.58
+				ST.lastCardPosY = nil
 				F.pushLog(("Auto PayCard: selesai tahan PIN (%.1fs)!"):format(os.clock() - tStart))
 				return
 			end
 
 			-- STEP 1: Gesek kartu ke bawah dengan kecepatan konstan (Heartbeat) & adaptif (anti TERLALU CEPAT / LAMBAT)
 			if cardObj and F.isDeepVisible(cardObj, ps) and S.VIM then
-				if ST.cardAttempts >= 6 then return end
-				ST.cardAttempts += 1
-				if string.find(lcdUp, "TERLALU CEPAT", 1, true) then
-					ST.cardSwipeDur = math.clamp(ST.cardSwipeDur + 0.26, 0.30, 1.35)
-				elseif string.find(lcdUp, "TERLALU LAMBAT", 1, true) then
-					ST.cardSwipeDur = math.clamp(ST.cardSwipeDur - 0.18, 0.28, 1.35)
-				elseif ST.cardAttempts > 1 then
-					local fallbacks = { 0.60, 0.86, 0.42, 1.08, 0.32, 0.72 }
-					ST.cardSwipeDur = fallbacks[ST.cardAttempts] or 0.60
-				end
+				if ST.cardAttempts >= 12 then return end
 				local sx, sy = F.guiCenterScreen(cardObj, 0.55, 0.50)
 				local cam = workspace.CurrentCamera
 				local vpY = (cam and cam.ViewportSize.Y) or 768
+				local maxY = math.floor(vpY - 12)
+				if (maxY - sy) < 80 then return end
 				local _, iy = F.guiInsetFor()
 				local targetEndY = sy + math.max(180, math.floor(cardObj.AbsoluteSize.Y * 1.4))
 				if readerObj and F.isDeepVisible(readerObj, ps) then
 					local rTopY = readerObj.AbsolutePosition.Y + iy
 					targetEndY = math.max(sy + math.max(120, math.floor(readerObj.AbsoluteSize.Y * 0.45)), math.floor(rTopY + readerObj.AbsoluteSize.Y * 0.96))
 				end
-				local ey = math.clamp(targetEndY, sy + 130, math.floor(vpY - 12))
+				local minY = math.min(sy + 130, maxY)
+				local ey = math.clamp(targetEndY, minY, maxY)
+
+				ST.cardAttempts += 1
+				if string.find(lcdUp, "TERLALU CEPAT", 1, true) then
+					ST.cardSwipeDur = math.clamp(ST.cardSwipeDur + 0.24, 0.32, 1.30)
+				elseif string.find(lcdUp, "TERLALU LAMBAT", 1, true) then
+					ST.cardSwipeDur = math.clamp(ST.cardSwipeDur - 0.16, 0.30, 1.30)
+				elseif ST.cardAttempts > 2 then
+					-- Coba ulang 0.58s dulu di attempt #1-#2 (aman untuk kartu ke-2!), baru variasi bila tetap gagal di kartu yg sama
+					local fallbacks = { 0.58, 0.58, 0.78, 0.44, 0.96, 0.36, 0.66, 0.52, 0.84, 0.42, 0.60, 0.72 }
+					ST.cardSwipeDur = fallbacks[ST.cardAttempts] or 0.58
+				end
 				local dur = ST.cardSwipeDur
 				F.pushLog(("Auto PayCard: gesek kartu #%d (X=%d, Y %d->%d, %.2fs)..."):format(ST.cardAttempts, sx, sy, ey, dur))
 				if F.vimSafePress(sx, sy) then
@@ -2157,12 +2295,14 @@ function F.stepPayCardGui(now)
 						if t >= 1 then break end
 						S.RunService.Heartbeat:Wait()
 					end
-					task.wait(0.025)
+					task.wait(0.03)
 					F.vimSafeRelease()
 				end
+				ST.lastCardPosY = nil
 			end
 		end)
 		F.vimSafeRelease()
+		ST.lastCardTryAt = os.clock()
 		ST.payCardBusy = false
 	end)
 end
@@ -3615,7 +3755,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v3.6 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v3.7 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -4151,7 +4291,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.6", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.7", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -4354,8 +4494,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v3.6 aktif — Auto Touch/Klik tetap jalan 100% walau panel BOS terbuka (Smart DisplayOrder Pass-Through + anti salah klik)!")
-F.notify("AXAHUB — Simulator Bos Kos v3.6", "Aktif! Semua Auto Touch/Klik tetap jalan 100% meski panel BOS terbuka.", 4)
+F.pushLog("BosKos Hub v3.7 aktif — Fix Gesek Kartu 2x (saldo kurang -> anti crash clamp + auto reset kartu ke-2 + tunggu kartu diam di atas)!")
+F.notify("AXAHUB — Simulator Bos Kos v3.7", "Aktif! Fix Gesek Kartu 2x (Saldo Kurang) + Panel BOS boleh tetap terbuka.", 4)
 
 do
 	local lastRefresh = 0
