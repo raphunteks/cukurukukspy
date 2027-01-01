@@ -1,12 +1,11 @@
 --==========================================================
---  boskos_hub.lua (v3.8 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v3.9 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + AssetLayout.ktp_dasar + liveState + Client.Main):
---    + FIX KUITANSI ('CAP LUNAS'/'Topi Pelunasan'->'SELESAI') & PAYCASH FOTOKOPI v3.8 (100% FIXED!):
---        1) Fix BUG tombol 'Topi Pelunasan' tidak bisa diklik manual maupun auto: hapus `c:Fire()` 0-arg pada Receipt/Cutscene (penyebab debounce tombol terkunci!), tambah delay animasi 0.55s + `receiptBusy` mutex + max 4 retry per teks (reset otomatis saat 'CAP LUNAS'->'SELESAI') + fallback MouseClick di attempt #3-4!
---        2) Fix `ST.vimPressLock` anti stuck-touch `SendTouchEvent` + fix `F.isPointInsideMainWin` selalu + `GetGuiInset()` (perbaiki offset ~58px di iPad/mobile)!
---        3) Fix false-positive banner merah `TULISAN FOTOKOPI (PALSU!)` di Uang Tunai: filter teks instruksi 'Sorot setiap lembar. Ketuk yang bertuliskan FOTOKOPI...' (`#up <= 24`, bukan SOROT/KETUK/HITUNG)!
---    + FIX GESEK KARTU 2X + PANEL BOS BOLEH TERBUKA + AUTO TP TAGIH (DEFAULT ON) + NATIVE MOBILE TOUCH + WORLDHUD HARD-LOCK + KTP 6/7 + MULTI-LOT TP O(1)
+--    + TAB OTOMASI RINGKAS 9 TOGGLE v3.9 (100% FITUR & LOGIC UTUH, 0 BLOK MATI!):
+--        1) Satukan 16 toggle + 2 kartu 'BUTUH LOG' menjadi 9 toggle bersih (3 DEFAULT ON: Minigame Menagih & KTP, Minigame Repair 8 Jenis, Auto TP Menagih & Repair; 6 DEFAULT OFF: Buy Kamar, Sapu Sampah + TP Plot, Hangout, Usir Penunggak, Tangkap Maling, Prompt Terdekat).
+--        2) Sinkronisasi master -> sub-flag atomik di `F.addSwitchRow` & `F.loadConfig` (configVer=35) tanpa mengubah 1 baris pun logic otomasi inti.
+--    + FIX KUITANSI ANTI MACET MANUAL + FIX FOTOKOPI PAYCASH + FIX GESEK KARTU 2X + PANEL BOS BOLEH TERBUKA + NATIVE MOBILE TOUCH + WORLDHUD HARD-LOCK + KTP 6/7 + MULTI-LOT TP O(1)
 --==========================================================
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -31,18 +30,19 @@ local TARGET_PLACE_ID = 80903798759215
 local HAS_FIREPROMPT  = typeof(fireproximityprompt) == "function"
 
 local C = {
-	configVer               = 34,
+	configVer               = 35,
 	uiTheme                 = "light",   -- "light" (Blue-Cyan Soft Light) | "dark" (Blue-Cyan Soft Dark)
 	uiFont                  = "fredoka", -- "fredoka" | "gotham" | "nunito" | "ubuntu" | "source" | "code"
-	autoPayCard             = true,      -- DEFAULT ON: Pure-GUI Auto Gesek Kartu ke bawah + Auto Tahan "TAHAN: TUTUP MATA"
-	autoPayCash             = true,      -- DEFAULT ON: Pure-GUI Auto Uang Tunai (sorot/ketuk FOTOKOPI + hitung -> klik Uang kurang / Menerima Uang)
-	autoPayQR               = true,      -- DEFAULT ON: Pure-GUI Auto Pindai Kode QR (geser bingkai kuning ikut QR + auto tap HP mati)
-	autoSkipReceiptCutscene = true,      -- DEFAULT ON: otomatis klik "Cap Lunas"/"Topi Pelunasan" -> "SELESAI" di Receipt & "LEWATI" di Cutscene!
-	autoMinigameRepair      = true,      -- DEFAULT ON: otomatis selesaikan semua 8 minigame RepairScreen (Pipa/Lampu/Kabel/Toilet/Kecoa/Dipan/Kunci/WiFi)
-	autoRepair              = true,      -- DEFAULT ON: otomatis perbaiki kamar rusak (Auto-TP pintu + RepairStart -> >=1.25s -> Repair)
-	autoTpAction            = true,      -- DEFAULT ON: otomatis TP ke depan pintu kamar/sampah agar lolos cek jarak server lalu kembali
-	autoTpTagih             = true,      -- DEFAULT ON: otomatis TP terstruktur ke kamar TAGIH + picu prompt "Tagih" (jeda saat PayScreen/Receipt/Cutscene buka)
-	scamDetector            = true,      -- DEFAULT ON: Passive read-only HUD Scanner di PayScreen & CheckScreen (0 remote)
+	autoMinigameTagih       = true,      -- MASTER DEFAULT ON: Kartu + Uang Tunai + QR + Kuitansi/Cutscene + Scanner KTP 6/7
+	autoPayCard             = true,      -- Sub-flag: Pure-GUI Auto Gesek Kartu ke bawah + Auto Tahan "TAHAN: TUTUP MATA"
+	autoPayCash             = true,      -- Sub-flag: Pure-GUI Auto Uang Tunai (sorot/ketuk FOTOKOPI + hitung -> klik Uang kurang / Menerima Uang)
+	autoPayQR               = true,      -- Sub-flag: Pure-GUI Auto Pindai Kode QR (geser bingkai kuning ikut QR + auto tap HP mati)
+	autoSkipReceiptCutscene = true,      -- Sub-flag: otomatis klik "Cap Lunas"/"Topi Pelunasan" -> "SELESAI" di Receipt & "LEWATI" di Cutscene!
+	autoMinigameRepair      = true,      -- MASTER DEFAULT ON: otomatis selesaikan semua 8 minigame RepairScreen + autoRepair
+	autoRepair              = true,      -- Sub-flag: otomatis perbaiki kamar rusak (Auto-TP pintu + RepairStart -> >=1.25s -> Repair)
+	autoTpAction            = true,      -- MASTER DEFAULT ON: otomatis TP ke depan pintu (Repair, Tagih, Sampah, Evict) lalu kembali aman
+	autoTpTagih             = true,      -- Sub-flag: otomatis TP terstruktur ke kamar TAGIH + picu prompt "Tagih"
+	scamDetector            = true,      -- Sub-flag: Passive read-only HUD Scanner di PayScreen & CheckScreen (0 remote)
 	autoPrompt         = false,
 	autoTpTrash        = false,
 	autoBuyRoom        = false,
@@ -361,27 +361,32 @@ function F.loadConfig()
 	if type(data.promptRange) == "number" then C.promptRange = math.clamp(math.floor(data.promptRange), 8, 45) end
 	if type(data.buyLot) == "number" then C.buyLot = math.clamp(math.floor(data.buyLot), 1, 9) end
 	if data.repairDelay == 1.15 or data.repairDelay == 1.25 or data.repairDelay == 1.8 then C.repairDelay = data.repairDelay else C.repairDelay = 1.25 end
-	if tonumber(data.configVer) and tonumber(data.configVer) >= 34 then
-		if type(data.autoPayCard) == "boolean" then C.autoPayCard = data.autoPayCard end
-		if type(data.autoPayCash) == "boolean" then C.autoPayCash = data.autoPayCash end
-		if type(data.autoPayQR) == "boolean" then C.autoPayQR = data.autoPayQR end
-		if type(data.autoSkipReceiptCutscene) == "boolean" then C.autoSkipReceiptCutscene = data.autoSkipReceiptCutscene end
-		if type(data.autoMinigameRepair) == "boolean" then C.autoMinigameRepair = data.autoMinigameRepair end
-		if type(data.autoRepair) == "boolean" then C.autoRepair = data.autoRepair end
-		if type(data.autoTpTagih) == "boolean" then C.autoTpTagih = data.autoTpTagih end
+	local needSave = false
+	if tonumber(data.configVer) and tonumber(data.configVer) >= 35 then
+		if type(data.autoMinigameTagih) == "boolean" then C.autoMinigameTagih = data.autoMinigameTagih else C.autoMinigameTagih = true end
+		if type(data.autoMinigameRepair) == "boolean" then C.autoMinigameRepair = data.autoMinigameRepair else C.autoMinigameRepair = true end
+		if type(data.autoTpAction) == "boolean" then C.autoTpAction = data.autoTpAction else C.autoTpAction = true end
 	else
-		-- Migrasi sekali ke v3.4 agar Auto Kuitansi/Skip Cutscene + Auto TP Tagih + Auto Bayar/Repair langsung DEFAULT ON!
-		C.configVer = 34
-		C.autoPayCard = true; C.autoPayCash = true; C.autoPayQR = true; C.autoSkipReceiptCutscene = true
-		C.autoMinigameRepair = true; C.autoRepair = true; C.autoTpAction = true; C.autoTpTagih = true
-		F.saveConfig()
+		-- Migrasi sekali ke v3.9 (9 toggle ringkas): 3 master utama langsung DEFAULT ON!
+		C.configVer = 35
+		C.autoMinigameTagih = true
+		C.autoMinigameRepair = true
+		C.autoTpAction = true
+		needSave = true
 	end
-	if type(data.autoTpAction) == "boolean" then C.autoTpAction = data.autoTpAction else C.autoTpAction = true end
-	if type(data.scamDetector) == "boolean" then C.scamDetector = data.scamDetector else C.scamDetector = true end
-	-- Toggle berisiko (buy/tp/prompt/evict/clean) mulai OFF saat reload demi keamanan
+	-- Sinkronkan seluruh sub-flag dari 3 master key secara konsisten (anti desync!)
+	C.autoPayCard             = C.autoMinigameTagih
+	C.autoPayCash             = C.autoMinigameTagih
+	C.autoPayQR               = C.autoMinigameTagih
+	C.autoSkipReceiptCutscene = C.autoMinigameTagih
+	C.scamDetector            = C.autoMinigameTagih
+	C.autoRepair              = C.autoMinigameRepair
+	C.autoTpTagih             = C.autoTpAction
+	-- 6 toggle aksi manual mulai OFF saat reload demi keamanan
 	C.autoPrompt = false; C.autoTpTrash = false; C.autoBuyRoom = false
 	C.autoClean = false; C.autoHangout = false
 	C.autoEvict = false; C.autoCatch = false
+	if needSave then F.saveConfig() end
 end
 
 function F.getGuiParent()
@@ -3764,7 +3769,7 @@ function F.syncControls()
 	end
 end
 
-function F.addSwitchRow(parent, order, title, sub, key, colOn, onChange)
+function F.addSwitchRow(parent, order, title, sub, key, colOn, onChange, subKeys)
 	local row = makeCard(parent, { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 44) })
 	New("TextLabel", {
 		Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -80, 0, 16), BackgroundTransparency = 1,
@@ -3788,9 +3793,15 @@ function F.addSwitchRow(parent, order, title, sub, key, colOn, onChange)
 	paint()
 	UI.toggles[key] = paint
 	bindClick(btn, function()
-		C[key] = not C[key]; paint(); F.saveConfig()
-		F.pushLog(title .. " -> " .. (C[key] and "AKTIF" or "MATI"))
-		if onChange then onChange(C[key]) end
+		local v = not C[key]
+		C[key] = v
+		if subKeys then
+			for _, sk in ipairs(subKeys) do C[sk] = v end
+		end
+		paint()
+		if onChange then onChange(v) end
+		F.saveConfig()
+		F.pushLog(title .. " -> " .. (v and "AKTIF" or "MATI"))
 	end)
 	return subLbl
 end
@@ -3843,7 +3854,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v3.8 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v3.9 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -4175,31 +4186,44 @@ function F.buildAutoTab(pAuto)
 		UI.repairDelayBtns[dOpt[1]] = db
 	end
 
-	-- Toggle Utama (DEFAULT ON sesuai permintaan) + Otomasi Remote Verified
-	F.addSwitchRow(pAuto, 3, "AUTO UANG TUNAI & TOLAK FOTOKOPI (DEFAULT ON • GUI)", "Sorot tiap lembar uang, ketuk FOTOKOPI, hitung total -> auto klik Uang kurang (TOLAK) / Menerima Uang", "autoPayCash", T.Green)
-	F.addSwitchRow(pAuto, 4, "AUTO PINDAI KODE QR (DEFAULT ON • GUI)", "Geser & kunci bingkai kuning ikuti QR goyang sampai 100% + auto klik HP bila layar mati", "autoPayQR", T.Green)
-	F.addSwitchRow(pAuto, 5, "AUTO GESEK KARTU & TAHAN PIN (DEFAULT ON • GUI)", "Gesek kartu mulus adaptif ke bawah + tahan 'TAHAN: TUTUP MATA' otomatis (minimize BOS dulu!)", "autoPayCard", T.Green)
-	F.addSwitchRow(pAuto, 6, "AUTO KUITANSI & SKIP CUTSCENE (DEFAULT ON • GUI)", "Otomatis klik 'Topi Pelunasan'/'Cap Lunas' -> 'SELESAI' di kuitansi & klik 'LEWATI' di cutscene", "autoSkipReceiptCutscene", T.Green)
-	F.addSwitchRow(pAuto, 7, "AUTO MINIGAME REPAIR — 8 MINIGAME (DEFAULT ON)", "Dual-Engine: Deteksi rekursif PlayerGui + Palu Dipan motion-sampled + Pipa/Kunci/Sinyal/Lampu/Kecoa + 4x Retry Server", "autoMinigameRepair", T.Cyan)
-	F.addSwitchRow(pAuto, 8, "AUTO PERBAIKI KERUSAKAN (DEFAULT ON)", "Auto-TP pintu + bypass 8 minigame + auto-klik prompt 'Perbaiki' depan pintu", "autoRepair", T.Cyan)
-	F.addSwitchRow(pAuto, 9, "AUTO-TP KE PINTU SAAT AKSI (DEFAULT ON)", "Otomatis TP tepat ke koridor depan pintu (Repair, Tagih, Sampah, Evict) lalu kembali aman", "autoTpAction", T.Lime)
-	F.addSwitchRow(pAuto, 10, "AUTO TP + BUKA TAGIHAN SEWA (DEFAULT ON)", "Otomatis TP terstruktur Lahan->Lantai->Kamar ke tiap kamar TAGIH & picu prompt Tagih (jeda saat layar bayar/cutscene)", "autoTpTagih", T.Amber)
-	F.addSwitchRow(pAuto, 11, "SCANNER KTP 6/7 & ANTI-PENIPU (DEFAULT ON • HUD)", "Deteksi Masa Berlaku EXPIRED + Auto-Centang, Kode Kota, Lambang, Typo PENGHUMI, KTP/Uang UV FOTOKOPI, Cerita Odd", "scamDetector", T.Green)
-	F.addSwitchRow(pAuto, 11, "AUTO BUY KAMAR KOS (Open)", "Otomatis buka kamar baru di Lot terpilih saat Cash cukup & tukang kosong", "autoBuyRoom", T.Lime)
-	F.addSwitchRow(pAuto, 12, "AUTO SAPU SAMPAH (Clean)", "Otomatis sapu sampah aktif via remote + Auto-TP fallback (+Rp5RB)", "autoClean", T.Green)
-	F.addSwitchRow(pAuto, 13, "AUTO NIMBRUNG HANGOUT (Join)", "Otomatis ikut ngobrol grup penghuni tiap 20d agar penghuni makin betah", "autoHangout", T.Lime)
-	F.addSwitchRow(pAuto, 14, "AUTO USIR PENUNGGAK (Evict)", "Auto-TP pintu + usir penghuni yang menolak bayar & jatuh tempo", "autoEvict", T.Amber)
-	F.addSwitchRow(pAuto, 15, "AUTO TANGKAP MALING (Catch)", "Otomatis kirim Catch saat event state.Thief aktif", "autoCatch", T.Red)
+	-- 9 Toggle Ringkas & Rapi (3 DEFAULT ON + 6 DEFAULT OFF — 100% semua fitur & logic inti tetap aktif!)
+	F.addSwitchRow(
+		pAuto, 3, "AUTO MINIGAME MENAGIH & KTP (DEFAULT ON)",
+		"Kartu (gesek 2x + PIN), Uang Tunai (sorot/tolak FOTOKOPI), QR, Kuitansi/Cutscene, & Scanner KTP 6/7",
+		"autoMinigameTagih", T.Green, nil,
+		{ "autoPayCash", "autoPayQR", "autoPayCard", "autoSkipReceiptCutscene", "scamDetector" }
+	)
+	F.addSwitchRow(
+		pAuto, 4, "AUTO MINIGAME REPAIR — 8 JENIS (DEFAULT ON)",
+		"Auto-Repair remote + klik prompt Perbaiki + 8 Visual Solver (Pipa/Lampu/Kabel/Toilet/Kecoa/Dipan/Kunci/WiFi)",
+		"autoMinigameRepair", T.Cyan, nil,
+		{ "autoRepair" }
+	)
+	F.addSwitchRow(
+		pAuto, 5, "AUTO TP MENAGIH & REPAIR (DEFAULT ON)",
+		"Auto-TP terstruktur Lahan->Lantai->Kamar untuk Tagih Sewa, Repair, Sampah & Evict lalu kembali aman",
+		"autoTpAction", T.Lime, nil,
+		{ "autoTpTagih" }
+	)
+	F.addSwitchRow(pAuto, 6, "AUTO BUY KAMAR KOS (Open)", "Otomatis buka kamar baru di Lot terpilih saat Cash cukup & tukang kosong", "autoBuyRoom", T.Lime)
+	F.addSwitchRow(
+		pAuto, 7, "AUTO SAPU SAMPAH + TP PLOT (Clean)",
+		"Otomatis sapu sampah via remote + Auto-TP ke sampah plot sendiri (Workspace.Estate.Trash)",
+		"autoClean", T.Green, nil,
+		{ "autoTpTrash" }
+	)
+	F.addSwitchRow(pAuto, 8, "AUTO NIMBRUNG HANGOUT (Join)", "Otomatis ikut ngobrol grup penghuni tiap 20d agar penghuni makin betah", "autoHangout", T.Lime)
+	F.addSwitchRow(pAuto, 9, "AUTO USIR PENUNGGAK (Evict)", "Auto-TP pintu + usir penghuni yang menolak bayar & jatuh tempo", "autoEvict", T.Amber)
+	F.addSwitchRow(pAuto, 10, "AUTO TANGKAP MALING (Catch)", "Otomatis kirim Catch saat event state.Thief aktif", "autoCatch", T.Red)
 
 	UI.promptSubLbl = F.addSwitchRow(
-		pAuto, 16, "AUTO PROMPT TERDEKAT",
+		pAuto, 11, "AUTO PROMPT TERDEKAT",
 		HAS_FIREPROMPT and ("Picu ProximityPrompt <= " .. tostring(C.promptRange) .. " stud (skip Bangun/Upgrade/Gabung)")
 			or "Executor tidak mendukung fireproximityprompt",
 		"autoPrompt", T.Green
 	)
-	F.addSwitchRow(pAuto, 17, "AUTO TP KE SAMPAH PLOT SENDIRI", "Teleport ke Workspace.Estate.Trash di plotmu (opsional)", "autoTpTrash", T.Cyan)
 
-	local rngCard = makeCard(pAuto, { LayoutOrder = 18, Size = UDim2.new(1, 0, 0, 52) })
+	local rngCard = makeCard(pAuto, { LayoutOrder = 12, Size = UDim2.new(1, 0, 0, 52) })
 	New("TextLabel", {
 		Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
@@ -4215,30 +4239,6 @@ function F.buildAutoTab(pAuto)
 		}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
 		bindClick(rb, function() C.promptRange = rVal; F.saveConfig(); F.syncControls() end)
 		UI.rangeBtns[rVal] = rb
-	end
-
-	-- 2 Fitur yang belum ada schema payload-nya (disajikan jujur, 0 tebakan!)
-	local LOCKED = {
-		{ "AUTO UPGRADE PERABOT / STAF",  "Butuh nama action & argumen dari Client/KostPanel" },
-		{ "AUTO ANTAR PAKET / ERRAND",    "KTP 6/7 & Bayar (Kartu/Tunai/QR) sudah Auto-GUI! Errand butuh argumen Client/World" },
-	}
-	for idx, mod in ipairs(LOCKED) do
-		local c = makeCard(pAuto, { LayoutOrder = 18 + idx, Size = UDim2.new(1, 0, 0, 42) })
-		New("TextLabel", {
-			Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -96, 0, 15), BackgroundTransparency = 1,
-			Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
-			TextColor3 = T.Text, Text = mod[1], Parent = c,
-		})
-		New("TextLabel", {
-			Position = UDim2.fromOffset(10, 20), Size = UDim2.new(1, -96, 0, 18), BackgroundTransparency = 1,
-			Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left,
-			TextColor3 = T.Muted, Text = mod[2], Parent = c,
-		})
-		New("TextLabel", {
-			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(80, 20),
-			BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8,
-			TextColor3 = T.Amber, Text = "BUTUH LOG", Parent = c,
-		}, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 	end
 end
 
@@ -4379,7 +4379,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.8", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.9", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -4582,8 +4582,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v3.8 aktif — Fix Kuitansi ('CAP LUNAS'->'SELESAI' anti macet manual + delay 0.55s + Touch/Mouse fallback) & Fix false-positive FOTOKOPI Uang Tunai!")
-F.notify("AXAHUB — Simulator Bos Kos v3.8", "Aktif! Kuitansi anti macet manual + Fix false-positive FOTOKOPI Uang Tunai.", 4)
+F.pushLog("BosKos Hub v3.9 aktif — Tab Otomasi diringkas jadi 9 toggle rapi (3 DEFAULT ON: Menagih & KTP, Repair 8 Jenis, Auto TP) tanpa hapus fitur!")
+F.notify("AXAHUB — Simulator Bos Kos v3.9", "Aktif! Tab Otomasi diringkas jadi 9 toggle rapi — semua fitur & logic tetap 100% utuh.", 4)
 
 do
 	local lastRefresh = 0
