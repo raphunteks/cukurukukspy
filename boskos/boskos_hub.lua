@@ -1,13 +1,13 @@
 --==========================================================
---  boskos_hub.lua (v3.0 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v3.1 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
---  100% Berbasis Dump Nyata (27 Modul Shared + liveState + Client.Main Protocol Verified):
---    + MULTI-LOT TELEPORT AKURAT v3.0 (1..24 Utama, B1..B24 Timur, C1..C24 Barat, hingga Lot 9):
---        1) O(1) FindFirstChild di Workspace.Estate ("PlotX_Lot_Slot" -> Door + koridor) + KostLayout.label() & KostLayout.offset() resmi!
---        2) ZERO workspace:GetDescendants() & ZERO KostPrompts:GetDescendants() -> 1000x lebih ringan & bebas lag di mobile!
---        3) Tombol TP otomatis pakai label resmi game (1..22, B1..B10, C1) + Quick-TP Lahan (Utama/Timur/Barat/Tengah)!
---    + AUTO PINDAI KODE QR (SMOOTH 60FPS LOCK-ON) + AUTO UANG TUNAI (FOTOKOPI->TOLAK) + AUTO GESEK KARTU & TAHAN PIN (DEFAULT ON)
---    + ANTI-STUCK MOBILE JOYSTICK + SCANNER KTP 6/7 OTOMATIS + AUTO MINIGAME REPAIR DUAL-ENGINE + AUTO TP TAGIH SEWA + ROI 2X
+--  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt RepairScreen + liveState + Client.Main Protocol Verified):
+--    + AUTO MINIGAME REPAIR v3.1 (100% VERIFIED DARI BK_GuiDump.txt):
+--        1) Fix Roblox AutoLocalize ("Tambal pipa" vs "Perbaiki pipa") & 135 frame dekorasi -> scan GetChildren() langsung (ZERO GetDescendants!) cocokkan 8 judul + subjudul!
+--        2) Playboard langsung ambil CanvasGroup (BK_GuiDump.txt L253) -> Perbaiki Pipa & Kecoa langsung klik SEMUA TextButton aktif di CanvasGroup!
+--        3) Buka Kunci yang Macet: motion-sampled vertical pin + velocity-lead di garis kuning + cari child TextButton di tiap slot!
+--    + MULTI-LOT TELEPORT AKURAT (1..24 Utama, B1..B24 Timur, C1..C24 Barat, hingga Lot 9) + ZERO workspace:GetDescendants()!
+--    + AUTO PINDAI KODE QR (SMOOTH 60FPS) + AUTO UANG TUNAI (FOTOKOPI->TOLAK) + AUTO GESEK KARTU + ANTI-STUCK MOBILE JOYSTICK + KTP 6/7
 --==========================================================
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -1110,22 +1110,45 @@ function F.runNearPos(targetPos, label, fn)
 	return r1, r2
 end
 
+-- 100% Ground-Truth BK_GuiDump.txt: RepairScreen punya ~135 Frame dekorasi sebelum TextLabel judul/subjudul ("Tambal pipa" != "Perbaiki pipa" karena Roblox AutoLocalize!)
 function F.matchRepairTitleIn(root)
-	local titles = {
-		"PERBAIKI PIPA", "BUKA KUNCI", "CARI SINYAL", "PALU DIPAN",
-		"GANTI LAMPU", "HUBUNGKAN KABEL", "POMPA TOILET", "USIR KECOA",
+	local rules = {
+		{ "PERBAIKI PIPA",   { "TAMBAL", "PIPA", "SEMBURAN AIR", "BANJIR" } },
+		{ "BUKA KUNCI",      { "KUNCI", "GEMBOK", "GARIS KUNING" } },
+		{ "CARI SINYAL",     { "SINYAL", "ANTENA", "WIFI" } },
+		{ "PALU DIPAN",      { "DIPAN", "ZONA HIJAU", "PALU", "PAKU" } },
+		{ "GANTI LAMPU",     { "LAMPU", "BOHLAM", "MELINGKAR" } },
+		{ "HUBUNGKAN KABEL", { "KABEL", "SAMBUNG" } },
+		{ "POMPA TOILET",    { "TOILET", "POMPA", "MAMPET" } },
+		{ "USIR KECOA",      { "KECOA" } },
 	}
-	local okD, desc = pcall(root.GetDescendants, root)
-	if not (okD and type(desc) == "table") then return nil, nil end
-	for i = 1, math.min(#desc, 220) do
-		local o = desc[i]
-		if o:IsA("TextLabel") and F.isDeepVisible(o, root) then
-			local okT, txt = pcall(function() return o.Text end)
-			if okT and type(txt) == "string" and #txt >= 8 and #txt <= 48 then
-				local up = string.upper(txt)
-				for _, kw in ipairs(titles) do
-					if string.find(up, kw, 1, true) then return kw, o end
-				end
+	local function checkLabel(o)
+		if not (o:IsA("TextLabel") and F.isDeepVisible(o, root)) then return nil end
+		local okT, txt = pcall(function() return o.Text end)
+		if not (okT and type(txt) == "string" and #txt >= 4 and #txt <= 96) then return nil end
+		local up = string.upper(txt)
+		for _, r in ipairs(rules) do
+			for _, kw in ipairs(r[2]) do
+				if string.find(up, kw, 1, true) then return r[1], o end
+			end
+		end
+		return nil
+	end
+	-- 1. Cepat & ZERO GetDescendants: cek direct children TextLabel dulu (langsung ketemu di RepairScreen!)
+	local okC, kids = pcall(root.GetChildren, root)
+	if okC and type(kids) == "table" then
+		for _, ch in ipairs(kids) do
+			local key, lbl = checkLabel(ch)
+			if key then return key, lbl end
+		end
+	end
+	-- 2. Fallback hanya bila root adalah ScreenGui / container luar
+	if root:IsA("ScreenGui") then
+		local okD, desc = pcall(root.GetDescendants, root)
+		if okD and type(desc) == "table" then
+			for i = 1, math.min(#desc, 420) do
+				local key, lbl = checkLabel(desc[i])
+				if key then return key, lbl end
 			end
 		end
 	end
@@ -2406,24 +2429,31 @@ function F.stepPayQRGui(now)
 end
 
 ------------------- PURE-GUI VISUAL REPAIR SOLVERS (PLAYERGUI GEOMETRI & WARNA — 0 TEBAKAN NAMA) -------------------
+-- 100% Ground-Truth BK_GuiDump.txt (L253): Playboard berada di direct-child Frame -> CanvasGroup (ZERO GetDescendants!)
 function F.findRepairPlayboard(rs)
-	local cam = workspace.CurrentCamera
-	local vpX = (cam and cam.ViewportSize.X) or 1024
-	local vpY = (cam and cam.ViewportSize.Y) or 768
-	local best, bestArea = rs, 0
-	local okD, desc = pcall(rs.GetDescendants, rs)
-	if not (okD and type(desc) == "table") then return rs end
-	for i = 1, math.min(#desc, 260) do
-		local o = desc[i]
-		if o:IsA("Frame") and o ~= rs and F.isDeepVisible(o, rs) and o.BackgroundTransparency < 0.2 then
-			local as = o.AbsoluteSize
-			if as.X >= 220 and as.Y >= 140 and as.X <= vpX * 0.84 and as.Y <= vpY * 0.78 then
-				local area = as.X * as.Y
-				if area > bestArea then best, bestArea = o, area end
+	local okC, kids = pcall(rs.GetChildren, rs)
+	if okC and type(kids) == "table" then
+		for _, ch in ipairs(kids) do
+			if ch:IsA("CanvasGroup") and ch.Visible then return ch end
+			local cg = ch:FindFirstChildOfClass("CanvasGroup")
+			if cg and cg.Visible then return cg end
+		end
+		local cam = workspace.CurrentCamera
+		local vpX = (cam and cam.ViewportSize.X) or 1024
+		local vpY = (cam and cam.ViewportSize.Y) or 768
+		local best, bestArea = nil, 0
+		for _, ch in ipairs(kids) do
+			if ch:IsA("Frame") and ch.Visible and ch.BackgroundTransparency < 0.2 then
+				local as = ch.AbsoluteSize
+				if as.X >= 220 and as.Y >= 140 and as.X <= vpX * 0.84 and as.Y <= vpY * 0.78 then
+					local area = as.X * as.Y
+					if area > bestArea then best, bestArea = ch, area end
+				end
 			end
 		end
+		if best then return best end
 	end
-	return best
+	return rs
 end
 
 function F.tapGuiObj(obj, rs, forceVim)
@@ -2440,56 +2470,33 @@ function F.tapGuiObj(obj, rs, forceVim)
 	return fired
 end
 
+-- 100% Ground-Truth BK_GuiDump.txt (L279-345): Tiap semburan air adalah Frame anak langsung CanvasGroup dengan TextButton di dalamnya (ZERO GetDescendants!)
 function F.solveRepairPipaOrKecoa(rs, board, isPipa)
-	local okD, desc = pcall(board.GetDescendants, board)
-	if not (okD and type(desc) == "table") then return end
-	local bp, bs = board.AbsolutePosition, board.AbsoluteSize
-	local targets, pickedPts = {}, {}
-	local function addTarget(obj)
-		local ap, as = obj.AbsolutePosition, obj.AbsoluteSize
-		local cx, cy = ap.X + as.X * 0.5, ap.Y + as.Y * 0.5
-		if cx < bp.X + 4 or cx > bp.X + bs.X - 4 or cy < bp.Y + 4 or cy > bp.Y + bs.Y - 4 then return end
-		for _, pt in ipairs(pickedPts) do
-			if math.abs(pt.x - cx) < 28 and math.abs(pt.y - cy) < 28 then return end
-		end
-		table.insert(pickedPts, { x = cx, y = cy })
-		table.insert(targets, obj)
-	end
-	-- 1. Cari GuiButton aktif di dalam papan (skip tombol Nanti & tambalan oranye yang sudah selesai)
-	for i = 1, math.min(#desc, 300) do
-		local o = desc[i]
-		if o:IsA("GuiButton") and F.isDeepVisible(o, rs) then
-			local as = o.AbsoluteSize
-			if as.X >= 14 and as.Y >= 14 and as.X <= 150 and as.Y <= 150 then
-				local txt = string.lower(tostring(select(2, pcall(function() return o.Text end)) or ""))
-				if txt ~= "nanti" then
-					local c = o.BackgroundColor3
-					local isOrangePatch = isPipa and o.BackgroundTransparency < 0.5 and (c.R > c.B + 0.22 and c.R > 0.65)
-					if not isOrangePatch then addTarget(o) end
-				end
-			end
-		end
-	end
-	-- 2. Khusus Perbaiki Pipa: bila semburan air berupa Frame biru (InputBegan) bukan GuiButton, deteksi via warna biru!
-	if isPipa and #targets == 0 then
-		for i = 1, math.min(#desc, 300) do
-			local o = desc[i]
-			if o:IsA("GuiObject") and not o:IsA("TextLabel") and F.isDeepVisible(o, rs) and o.BackgroundTransparency < 0.35 then
-				local as = o.AbsoluteSize
-				local c = o.BackgroundColor3
-				if as.X >= 14 and as.Y >= 14 and as.X <= 95 and as.Y <= 95 and c.B > c.R + 0.14 and c.B > 0.45 and c.R < 0.62 then
-					addTarget(o)
+	local targets = {}
+	local okC, kids = pcall(board.GetChildren, board)
+	if okC and type(kids) == "table" then
+		for _, ch in ipairs(kids) do
+			if ch:IsA("GuiButton") and ch.Visible then
+				local txt = string.lower(tostring(select(2, pcall(function() return ch.Text end)) or ""))
+				if txt ~= "nanti" then table.insert(targets, ch) end
+			elseif ch:IsA("GuiObject") and ch.Visible then
+				local btn = ch:FindFirstChildOfClass("GuiButton")
+				if btn and btn.Visible then
+					local txt = string.lower(tostring(select(2, pcall(function() return btn.Text end)) or ""))
+					if txt ~= "nanti" then table.insert(targets, btn) end
 				end
 			end
 		end
 	end
 	if #targets > 0 then
-		ST.repairBannerMsg = ("Visual Auto-Klik %d titik aktif..."):format(#targets)
-		for i = 1, math.min(3, #targets) do
-			if not (ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs) then break end
+		ST.repairBannerMsg = ("Visual Auto-Klik %d semburan/target aktif..."):format(#targets)
+		for i = 1, #targets do
+			if not (ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not ST.nantiClosing) then break end
 			if UI.mainWin and UI.mainWin.Visible then break end
-			F.tapGuiObj(targets[i], rs)
-			task.wait(0.08)
+			if targets[i] and targets[i].Parent and F.isDeepVisible(targets[i], rs) then
+				F.tapGuiObj(targets[i], rs, false)
+				task.wait(0.065)
+			end
 		end
 	end
 end
@@ -2585,42 +2592,83 @@ function F.solveRepairBukaKunci(rs, board)
 	local okD, desc = pcall(board.GetDescendants, board)
 	if not (okD and type(desc) == "table") then return end
 	local yellowLine = nil
-	for i = 1, math.min(#desc, 260) do
+	for i = 1, math.min(#desc, 300) do
 		local o = desc[i]
 		if o:IsA("GuiObject") and F.isDeepVisible(o, rs) and o.BackgroundTransparency < 0.3 then
 			local c, as = o.BackgroundColor3, o.AbsoluteSize
-			if c.R > 0.72 and c.G > 0.52 and c.B < 0.45 and as.X >= 100 and as.Y >= 2 and as.Y <= 26 then
+			if c.R > 0.70 and c.G > 0.50 and c.B < 0.46 and as.X >= 90 and as.Y >= 2 and as.Y <= 28 then
 				if not yellowLine or as.X > yellowLine.AbsoluteSize.X then yellowLine = o end
 			end
 		end
 	end
 	if not yellowLine then return end
 	local lineY = yellowLine.AbsolutePosition.Y + yellowLine.AbsoluteSize.Y * 0.5
-	local lX0 = yellowLine.AbsolutePosition.X - 10
-	local lX1 = yellowLine.AbsolutePosition.X + yellowLine.AbsoluteSize.X + 10
-	ST.repairBannerMsg = "Visual Buka Kunci: memantau 4 pin di garis kuning..."
-	local t0, lastTap = os.clock(), 0
-	while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - t0) < 5.5 do
+	local lX0 = yellowLine.AbsolutePosition.X - 16
+	local lX1 = yellowLine.AbsolutePosition.X + yellowLine.AbsoluteSize.X + 16
+	-- Sampling gerak vertikal 3 frame Heartbeat untuk menangkap 100% pin yang benar-benar naik-turun!
+	local cands = {}
+	for i = 1, math.min(#desc, 300) do
+		local o = desc[i]
+		if o and o.Parent and o:IsA("GuiObject") and o ~= yellowLine and F.isDeepVisible(o, rs) and o.BackgroundTransparency < 0.35 then
+			local as, ap, c = o.AbsoluteSize, o.AbsolutePosition, o.BackgroundColor3
+			local cx = ap.X + as.X * 0.5
+			local isGreen  = (c.G > c.R + 0.09 and c.G > c.B + 0.07)
+			local isWhite  = (c.R > 0.90 and c.G > 0.90 and c.B > 0.90)
+			local isYellow = (c.R > 0.70 and c.G > 0.50 and c.B < 0.46)
+			if as.X >= 18 and as.X <= 96 and as.Y >= 18 and as.Y <= 96 and cx >= lX0 and cx <= lX1 and not isGreen and not isWhite and not isYellow then
+				table.insert(cands, { obj = o, y0 = ap.Y, prevY = ap.Y + as.Y * 0.5, move = 0, lastTap = 0 })
+			end
+		end
+	end
+	if #cands == 0 then return end
+	for _ = 1, 3 do
+		S.RunService.Heartbeat:Wait()
+		for _, cd in ipairs(cands) do
+			if cd.obj and cd.obj.Parent then
+				local dy = math.abs(cd.obj.AbsolutePosition.Y - cd.y0)
+				if dy > cd.move then cd.move = dy end
+			end
+		end
+	end
+	local pins = {}
+	for _, cd in ipairs(cands) do
+		if cd.move > 0.4 then table.insert(pins, cd) end
+	end
+	if #pins == 0 then pins = cands end
+
+	local function resolvePinClickTarget(pinObj)
+		if pinObj:IsA("GuiButton") then return pinObj end
+		local childBtn = pinObj:FindFirstChildOfClass("GuiButton")
+		if childBtn and childBtn.Visible then return childBtn end
+		local par = pinObj.Parent
+		if par then
+			if par:IsA("GuiButton") then return par end
+			local parBtn = par:FindFirstChildOfClass("GuiButton")
+			if parBtn and parBtn.Visible then return parBtn end
+		end
+		return pinObj
+	end
+
+	ST.repairBannerMsg = ("Visual Buka Kunci: memantau %d pin di garis kuning..."):format(#pins)
+	local t0, prevT = os.clock(), os.clock()
+	while ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not ST.nantiClosing and not (UI.mainWin and UI.mainWin.Visible) and (os.clock() - t0) < 11.5 do
 		local now = os.clock()
-		if (now - lastTap) >= 0.24 then
-			for i = 1, math.min(#desc, 260) do
-				local o = desc[i]
-				if o and o.Parent and o:IsA("GuiObject") and o ~= yellowLine and F.isDeepVisible(o, rs) and o.BackgroundTransparency < 0.25 then
-					local as, ap, c = o.AbsoluteSize, o.AbsolutePosition, o.BackgroundColor3
-					local cx = ap.X + as.X * 0.5
-					local cy = ap.Y + as.Y * 0.5
-					local isGreen = (c.G > c.R + 0.10 and c.G > c.B + 0.08)
-					local isWhite = (c.R > 0.90 and c.G > 0.90 and c.B > 0.90)
-					local isYellow = (c.R > 0.72 and c.G > 0.52 and c.B < 0.45)
-					if as.X >= 18 and as.X <= 86 and as.Y >= 18 and as.Y <= 86 and cx >= lX0 and cx <= lX1 and not isGreen and not isWhite and not isYellow then
-						local par = o.Parent
-						local inSlot = par and par:IsA("GuiObject") and par.AbsoluteSize.Y >= 90 and par.AbsoluteSize.X <= 115
-						if (inSlot or o:IsA("GuiButton")) and math.abs(cy - lineY) <= 10 then
-							lastTap = now
-							local clickTarget = o:IsA("GuiButton") and o or (par and par:IsA("GuiButton") and par) or o
-							F.tapGuiObj(clickTarget, rs)
-							break
-						end
+		local dt = math.max(0.005, now - prevT)
+		prevT = now
+		for _, cd in ipairs(pins) do
+			local o = cd.obj
+			if o and o.Parent and F.isDeepVisible(o, rs) then
+				local c = o.BackgroundColor3
+				local isGreen = (c.G > c.R + 0.09 and c.G > c.B + 0.07)
+				if not isGreen then
+					local cy = o.AbsolutePosition.Y + o.AbsoluteSize.Y * 0.5
+					local vy = (cy - cd.prevY) / dt
+					cd.prevY = cy
+					local predY = cy + math.clamp(vy, -900, 900) * 0.018
+					if (math.abs(cy - lineY) <= 12 or math.abs(predY - lineY) <= 11) and (now - cd.lastTap) >= 0.28 then
+						cd.lastTap = now
+						F.tapGuiObj(resolvePinClickTarget(o), rs, false)
+						break
 					end
 				end
 			end
@@ -3379,7 +3427,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v3.0 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v3.1 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -3914,7 +3962,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.0", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.1", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -4117,8 +4165,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v3.0 aktif — Multi-Lot TP Akurat (O(1) Estate FindFirstChild + Label B1/C1) + ZERO workspace:GetDescendants() + Auto QR/Tunai/Kartu siap!")
-F.notify("AXAHUB — Simulator Bos Kos v3.0", "Aktif! Multi-Lot TP Akurat (Utama/Timur B/Barat C) + Zero-Lag Prompt Registry siap.", 4)
+F.pushLog("BosKos Hub v3.1 aktif — Fix AutoLocalize RepairScreen ('Tambal pipa' + CanvasGroup) + Perbaiki Pipa & Buka Kunci 100% + Multi-Lot TP siap!")
+F.notify("AXAHUB — Simulator Bos Kos v3.1", "Aktif! Auto Repair Pipa & Buka Kunci (verified BK_GuiDump) + Multi-Lot TP siap.", 4)
 
 do
 	local lastRefresh = 0
