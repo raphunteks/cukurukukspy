@@ -1,12 +1,12 @@
 --==========================================================
---  boskos_hub.lua (v3.7 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v3.8 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + AssetLayout.ktp_dasar + liveState + Client.Main):
---    + FIX GESEK KARTU 2X / SALDO TIDAK CUKUP v3.7 (100% FIXED!):
---        1) Fix silent crash `math.clamp(min > max)` saat kartu masih di posisi bawah (tidak lagi membakar `cardAttempts` sampai mentok 6)!
---        2) Auto-reset `cardAttempts = 0` & `cardSwipeDur = 0.58` saat ganti kartu #2 / pasca-PIN / LCD "SALDO TIDAK CUKUP" / "DITOLAK" + cek stabilitas posisi kartu sebelum gesek!
---        3) Update `lastCardTryAt` SETELAH swipe/hold selesai + filter kartu aktif (`ImageTransparency < 0.5`, prioritas teratas di reader, batas 550 node) + 1-frame `RenderStepped:Wait()` saat `DisplayOrder` pass-through!
---    + PANEL BOS BOLEH TETAP TERBUKA + AUTO KUITANSI ('Topi Pelunasan'->'SELESAI') & SKIP CUTSCENE ('LEWATI') + AUTO TP TAGIH (DEFAULT ON) + 100% NATIVE MOBILE TOUCH + WORLDHUD HARD-LOCK + KTP 6/7 + MULTI-LOT TP O(1)
+--    + FIX KUITANSI ('CAP LUNAS'/'Topi Pelunasan'->'SELESAI') & PAYCASH FOTOKOPI v3.8 (100% FIXED!):
+--        1) Fix BUG tombol 'Topi Pelunasan' tidak bisa diklik manual maupun auto: hapus `c:Fire()` 0-arg pada Receipt/Cutscene (penyebab debounce tombol terkunci!), tambah delay animasi 0.55s + `receiptBusy` mutex + max 4 retry per teks (reset otomatis saat 'CAP LUNAS'->'SELESAI') + fallback MouseClick di attempt #3-4!
+--        2) Fix `ST.vimPressLock` anti stuck-touch `SendTouchEvent` + fix `F.isPointInsideMainWin` selalu + `GetGuiInset()` (perbaiki offset ~58px di iPad/mobile)!
+--        3) Fix false-positive banner merah `TULISAN FOTOKOPI (PALSU!)` di Uang Tunai: filter teks instruksi 'Sorot setiap lembar. Ketuk yang bertuliskan FOTOKOPI...' (`#up <= 24`, bukan SOROT/KETUK/HITUNG)!
+--    + FIX GESEK KARTU 2X + PANEL BOS BOLEH TERBUKA + AUTO TP TAGIH (DEFAULT ON) + NATIVE MOBILE TOUCH + WORLDHUD HARD-LOCK + KTP 6/7 + MULTI-LOT TP O(1)
 --==========================================================
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -195,6 +195,7 @@ local ST = {
 	vimLastY           = 0,
 	vimUsedInModal     = false,
 	vimLoweredGui      = false,
+	vimPressLock       = false,
 	useTouchMode       = (S.UIS.TouchEnabled == true),
 	touchSeq           = 9100,
 	activeTouchId      = 0,
@@ -206,6 +207,10 @@ local ST = {
 	payQrBusy          = false,
 	lastQrTryAt        = 0,
 	lastReceiptTryAt   = 0,
+	receiptBusy        = false,
+	receiptScrRef      = nil,
+	receiptSeenAt      = 0,
+	receiptTries       = 0,
 	lastReceiptBtn     = nil,
 	lastReceiptTxt     = "",
 	payScreenSeenAt    = 0,
@@ -1756,7 +1761,13 @@ function F.scanActiveChallengeGui(now)
 				local okT, txt = pcall(function() return o.Text end)
 				if okT and type(txt) == "string" and #txt >= 3 then
 					local up = string.upper(txt)
-					if string.find(up, "FOTOKOPI", 1, true) then addHit("TULISAN FOTOKOPI (PALSU!)", isCheck and "sinar uv" or nil) end
+					if string.find(up, "FOTOKOPI", 1, true) and #up <= 24
+						and not string.find(up, "SOROT", 1, true)
+						and not string.find(up, "KETUK", 1, true)
+						and not string.find(up, "HITUNG", 1, true)
+						and F.isDeepVisible(o, target) then
+						addHit("TULISAN FOTOKOPI (PALSU!)", isCheck and "sinar uv" or nil)
+					end
 					if string.find(up, "PENGHUMI", 1, true) then addHit("TYPO PENGHUMI -> TANDAI Judul kartu", "judul kartu") end
 					local lo = string.lower(txt)
 					if ST.oddPhrases[lo] then addHit("CERITA ANEH -> TANDAI Cerita", "cerita") end
@@ -1849,10 +1860,9 @@ end
 function F.isPointInsideMainWin(x, y)
 	if not (UI.mainWin and UI.mainWin.Visible and UI.gui and UI.gui.Enabled) then return false end
 	local ap, as = UI.mainWin.AbsolutePosition, UI.mainWin.AbsoluteSize
-	local ix, iy = 0, 0
-	if not UI.gui.IgnoreGuiInset then ix, iy = F.guiInsetFor() end
-	local l, t = ap.X + ix - 6, ap.Y + iy - 6
-	local r, b = ap.X + ix + as.X + 6, ap.Y + iy + as.Y + 6
+	local ix, iy = F.guiInsetFor()
+	local l, t = ap.X + ix - 8, ap.Y + iy - 8
+	local r, b = ap.X + ix + as.X + 8, ap.Y + iy + as.Y + 8
 	return x >= l and x <= r and y >= t and y <= b
 end
 
@@ -1877,37 +1887,48 @@ function F.restoreGuiDisplayOrder()
 end
 
 function F.vimSafePress(x, y)
-	if not S.VIM then return false end
+	if not S.VIM or ST.vimPressLock then return false end
 	if not F.isAnyChallengeOpen() then return false end
-	local cx, cy = F.vimClamp(x, y)
-	local loweredNow = F.ensureTouchPassThrough(cx, cy)
-	if loweredNow then pcall(function() S.RunService.RenderStepped:Wait() end) end
-	if ST.useTouchMode then
-		if ST.vimIsDown then
-			F.vimSafeRelease(false)
-			if F.ensureTouchPassThrough(cx, cy) then pcall(function() S.RunService.RenderStepped:Wait() end) end
+	ST.vimPressLock = true
+	local okRes = false
+	pcall(function()
+		local cx, cy = F.vimClamp(x, y)
+		local loweredNow = F.ensureTouchPassThrough(cx, cy)
+		if loweredNow then pcall(function() S.RunService.RenderStepped:Wait() end) end
+		if ST.useTouchMode then
+			if ST.vimIsDown then
+				F.vimSafeRelease(false)
+				if F.ensureTouchPassThrough(cx, cy) then pcall(function() S.RunService.RenderStepped:Wait() end) end
+			end
+			ST.touchSeq += 1
+			if ST.touchSeq > 99999 then ST.touchSeq = 9100 end
+			local tid = ST.touchSeq
+			local ok = pcall(function() S.VIM:SendTouchEvent(tid, 0, cx, cy) end)
+			if ok then
+				ST.activeTouchId = tid
+				ST.vimIsDown = true
+				ST.vimLastX, ST.vimLastY, ST.vimUsedInModal = cx, cy, true
+				okRes = true
+				return
+			end
+			-- Fallback otomatis jika executor tidak menyediakan SendTouchEvent
+			ST.useTouchMode = false
 		end
-		ST.touchSeq += 1
-		if ST.touchSeq > 99999 then ST.touchSeq = 9100 end
-		local tid = ST.touchSeq
-		local ok = pcall(function() S.VIM:SendTouchEvent(tid, 0, cx, cy) end)
+		ST.vimLastX, ST.vimLastY, ST.vimUsedInModal = cx, cy, true
+		local ok = pcall(function()
+			S.VIM:SendMouseMoveEvent(cx, cy, game)
+			task.wait(0.022)
+			S.VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+		end)
 		if ok then
-			ST.activeTouchId = tid
 			ST.vimIsDown = true
-			ST.vimLastX, ST.vimLastY, ST.vimUsedInModal = cx, cy, true
-			return true
+			okRes = true
+		else
+			F.restoreGuiDisplayOrder()
 		end
-		-- Fallback otomatis jika executor tidak menyediakan SendTouchEvent
-		ST.useTouchMode = false
-	end
-	ST.vimLastX, ST.vimLastY, ST.vimUsedInModal = cx, cy, true
-	local ok = pcall(function()
-		S.VIM:SendMouseMoveEvent(cx, cy, game)
-		task.wait(0.022)
-		S.VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
 	end)
-	if ok then ST.vimIsDown = true else F.restoreGuiDisplayOrder() end
-	return ok
+	ST.vimPressLock = false
+	return okRes
 end
 
 function F.vimSafeMove(x, y)
@@ -2327,7 +2348,10 @@ function F.inspectPayCashUi(ps)
 		elseif o:IsA("TextButton") or o:IsA("TextLabel") then
 			local txt = tostring(select(2, pcall(function() return o.Text end)) or "")
 			local up = string.upper(txt)
-			if string.find(up, "FOTOKOPI", 1, true) and not string.find(up, "SOROT", 1, true) then
+			if string.find(up, "FOTOKOPI", 1, true) and #up <= 24
+				and not string.find(up, "SOROT", 1, true)
+				and not string.find(up, "KETUK", 1, true)
+				and not string.find(up, "HITUNG", 1, true) then
 				table.insert(fakeRects, o)
 			end
 			if F.isDeepVisible(o, ps) then
@@ -2362,7 +2386,7 @@ function F.inspectPayCashUi(ps)
 					if idn == idFakeUv then isFake = true; break end
 				elseif sub:IsA("TextLabel") or sub:IsA("TextButton") then
 					local up = string.upper(tostring(select(2, pcall(function() return sub.Text end)) or ""))
-					if string.find(up, "FOTOKOPI", 1, true) then isFake = true; break end
+					if string.find(up, "FOTOKOPI", 1, true) and #up <= 24 and not string.find(up, "SOROT", 1, true) then isFake = true; break end
 				end
 			end
 		end
@@ -3362,79 +3386,143 @@ function F.getButtonAllTextUp(btn)
 	return string.upper(table.concat(parts, " "))
 end
 
--- PURE-GUI AUTO KUITANSI ("Cap Lunas"/"Topi Pelunasan" -> "SELESAI") & AUTO SKIP CUTSCENE ("LEWATI") v3.6
+-- PURE-GUI AUTO KUITANSI ("CAP LUNAS"/"Topi Pelunasan" -> "SELESAI") & AUTO SKIP CUTSCENE ("LEWATI") v3.8
+-- ANTI-LOCKUP: ZERO c:Fire() 0-arg (penyebab tombol macet manual!), delay animasi 0.55s, mutex + max 4 retry per teks!
 function F.stepReceiptAndCutsceneGui(now)
-	if not C.autoSkipReceiptCutscene or not ST.alive then return end
+	if not C.autoSkipReceiptCutscene or not ST.alive or ST.receiptBusy then return end
 	if F.isWorldHudVisible() then
+		ST.receiptScrRef = nil
+		ST.receiptSeenAt = 0
+		ST.receiptTries = 0
 		ST.lastReceiptBtn = nil
 		ST.lastReceiptTxt = ""
 		return
 	end
-	if (now - ST.lastReceiptTryAt) < 0.45 then return end
+	if (now - ST.lastReceiptTryAt) < 0.72 then return end
 
 	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	local jk = pg and pg:FindFirstChild("JuraganKost")
 	if not jk then return end
 
-	local function tryMatchBtn(btn, container, keywords, tag)
-		if not (btn:IsA("GuiButton") and F.isDeepVisible(btn, container)) then return false end
-		local up = F.getButtonAllTextUp(btn)
-		if #up < 3 or #up > 48 then return false end
-		for _, kw in ipairs(keywords) do
-			if string.find(up, kw, 1, true) then
-				ST.lastReceiptTryAt = now
-				-- Jika tombol & teks yang sama masih muncul pada percobaan ke-2 -> pakai Native Mobile Touch (forceVim=true)!
-				local needTouch = (ST.lastReceiptBtn == btn and ST.lastReceiptTxt == up)
-				ST.lastReceiptBtn = btn
-				ST.lastReceiptTxt = up
-				F.pushLog(("Auto %s: klik '%s'%s!"):format(tag, up, needTouch and " (Touch)" or ""))
-				task.spawn(function() F.tapGuiObj(btn, container, needTouch) end)
-				return true
+	local function matchBtnIn(container, keywords)
+		if not (container and F.isDeepVisible(container, jk)) then return nil, nil end
+		local function checkOne(btn)
+			if not (btn and btn:IsA("GuiButton") and F.isDeepVisible(btn, container)) then return nil end
+			local up = F.getButtonAllTextUp(btn)
+			if #up < 3 or #up > 48 then return nil end
+			for _, kw in ipairs(keywords) do
+				if string.find(up, kw, 1, true) then return up end
 			end
+			return nil
 		end
-		return false
-	end
-
-	local function findAndTapIn(container, keywords, tag)
-		if not (container and F.isDeepVisible(container, jk)) then return false end
-		-- 1. Cek direct children GuiButton dulu (langsung lewati ~135 frame dekorasi tanpa batas!)
+		-- 1. Direct children GuiButton dulu (BK_GuiDump.txt L367: Receipt.TextButton adalah anak langsung Receipt!)
 		local okC, kids = pcall(container.GetChildren, container)
 		if okC and type(kids) == "table" then
 			for _, ch in ipairs(kids) do
-				if tryMatchBtn(ch, container, keywords, tag) then return true end
+				local up = checkOne(ch)
+				if up then return ch, up end
 			end
 		end
-		-- 2. Fallback descendants hingga 650 node (anti terpotong 135 frame dekorasi + baris kuitansi!)
+		-- 2. Fallback descendants hingga 650 node
 		local okD, desc = pcall(container.GetDescendants, container)
 		if okD and type(desc) == "table" then
 			for i = 1, math.min(#desc, 650) do
-				if tryMatchBtn(desc[i], container, keywords, tag) then return true end
+				local up = checkOne(desc[i])
+				if up then return desc[i], up end
 			end
 		end
-		return false
+		return nil, nil
 	end
 
 	local receiptKw = { "CAP", "TOPI", "PELUNASAN", "LUNAS", "STEMPEL", "SELESAI", "DONE", "TUTUP" }
 	local cutKw     = { "LEWATI", "SKIP" }
 
-	-- 1. Receipt (Kuitansi): Cap Lunas / Topi Pelunasan -> SELESAI
+	local container, btn, up, tag = nil, nil, nil, nil
 	local rec = jk:FindFirstChild("Receipt", true)
-	if rec and findAndTapIn(rec, receiptKw, "Kuitansi") then return end
-	-- 2. Cutscene (Penghuni baru masuk): LEWATI / SKIP
-	local cut = jk:FindFirstChild("Cutscene", true)
-	if cut and findAndTapIn(cut, cutKw, "Cutscene") then return end
-	-- 3. Fallback Canvas (bila kontainer kuitansi/cutscene bernama lain saat WorldHud mati & bukan Repair/Check!)
-	if not F.getOpenRepairScreen() then
+	if rec then
+		btn, up = matchBtnIn(rec, receiptKw)
+		if btn then container, tag = rec, "Kuitansi" end
+	end
+	if not btn then
+		local cut = jk:FindFirstChild("Cutscene", true)
+		if cut then
+			btn, up = matchBtnIn(cut, cutKw)
+			if btn then container, tag = cut, "Cutscene" end
+		end
+	end
+	if not btn and not F.getOpenRepairScreen() then
 		local canvas = jk:FindFirstChild("Canvas")
 		if canvas then
 			for _, ch in ipairs(canvas:GetChildren()) do
 				if ch.Name ~= "WorldHud" and ch.Name ~= "PayScreen" and ch.Name ~= "CheckScreen" and ch:IsA("GuiObject") and ch.Visible then
-					if findAndTapIn(ch, receiptKw, "Kuitansi") then return end
-					if findAndTapIn(ch, cutKw, "Cutscene") then return end
+					btn, up = matchBtnIn(ch, receiptKw)
+					if btn then container, tag = ch, "Kuitansi"; break end
+					btn, up = matchBtnIn(ch, cutKw)
+					if btn then container, tag = ch, "Cutscene"; break end
 				end
 			end
 		end
 	end
+
+	if not (container and btn and up) then
+		ST.receiptScrRef = nil
+		ST.receiptSeenAt = 0
+		ST.receiptTries = 0
+		return
+	end
+
+	-- Tunggu animasi masuk 0.55s agar tombol siap & tidak mengunci state internal!
+	if ST.receiptScrRef ~= container then
+		ST.receiptScrRef = container
+		ST.receiptSeenAt = now
+		ST.receiptTries = 0
+		ST.lastReceiptBtn = nil
+		ST.lastReceiptTxt = ""
+		return
+	end
+	if (now - ST.receiptSeenAt) < 0.55 then return end
+
+	-- Reset retry bila teks tombol berubah (mis. "CAP LUNAS" -> "SELESAI"!)
+	if ST.lastReceiptBtn ~= btn or ST.lastReceiptTxt ~= up then
+		ST.lastReceiptBtn = btn
+		ST.lastReceiptTxt = up
+		ST.receiptTries = 0
+	end
+	-- Batas maks 4 percobaan per teks tombol (bila tetap tidak berubah, berhenti agar klik manual 100% bebas!)
+	if ST.receiptTries >= 4 then return end
+
+	ST.receiptTries += 1
+	local tryNo = ST.receiptTries
+	ST.receiptBusy = true
+	ST.lastReceiptTryAt = now
+	task.spawn(function()
+		pcall(function()
+			if not (ST.alive and F.isDeepVisible(btn, container) and S.VIM) then return end
+			local bx, by = F.guiCenterScreen(btn, 0.5, 0.5)
+			if tryNo <= 2 then
+				F.pushLog(("Auto %s: tap '%s' (#%d)..."):format(tag, up, tryNo))
+				F.vimSafeTap(bx, by, 0.065)
+			else
+				-- Attempt #3-#4: fallback klik VIM mouse langsung (beberapa executor mobile memicu GuiButton.Activated lebih stabil via SendMouseButtonEvent)
+				F.pushLog(("Auto %s: klik '%s' (#%d Fallback)..."):format(tag, up, tryNo))
+				local cx, cy = F.vimClamp(bx, by)
+				if F.ensureTouchPassThrough(cx, cy) then
+					pcall(function() S.RunService.RenderStepped:Wait() end)
+				end
+				pcall(function()
+					S.VIM:SendMouseMoveEvent(cx, cy, game)
+					task.wait(0.03)
+					S.VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+					task.wait(0.065)
+					S.VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+				end)
+				F.restoreGuiDisplayOrder()
+			end
+		end)
+		F.vimSafeRelease(false)
+		ST.lastReceiptTryAt = os.clock()
+		ST.receiptBusy = false
+	end)
 end
 
 ------------------- PROTOCOL EXPORTER (UNTUK SAMBUNG KOSTREQUEST v2.1) -------------------
@@ -3755,7 +3843,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v3.7 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v3.8 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -4291,7 +4379,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.7", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v3.8", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -4494,8 +4582,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v3.7 aktif — Fix Gesek Kartu 2x (saldo kurang -> anti crash clamp + auto reset kartu ke-2 + tunggu kartu diam di atas)!")
-F.notify("AXAHUB — Simulator Bos Kos v3.7", "Aktif! Fix Gesek Kartu 2x (Saldo Kurang) + Panel BOS boleh tetap terbuka.", 4)
+F.pushLog("BosKos Hub v3.8 aktif — Fix Kuitansi ('CAP LUNAS'->'SELESAI' anti macet manual + delay 0.55s + Touch/Mouse fallback) & Fix false-positive FOTOKOPI Uang Tunai!")
+F.notify("AXAHUB — Simulator Bos Kos v3.8", "Aktif! Kuitansi anti macet manual + Fix false-positive FOTOKOPI Uang Tunai.", 4)
 
 do
 	local lastRefresh = 0
