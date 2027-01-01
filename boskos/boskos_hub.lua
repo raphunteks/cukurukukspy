@@ -3389,7 +3389,7 @@ end
 -- PURE-GUI AUTO KUITANSI ("CAP LUNAS"/"Topi Pelunasan" -> "SELESAI") & AUTO SKIP CUTSCENE ("LEWATI") v3.8
 -- ANTI-LOCKUP: ZERO c:Fire() 0-arg (penyebab tombol macet manual!), delay animasi 0.55s, mutex + max 4 retry per teks!
 function F.stepReceiptAndCutsceneGui(now)
-	if not C.autoSkipReceiptCutscene or not ST.alive or ST.receiptBusy then return end
+	if not C.autoSkipReceiptCutscene or not ST.alive or ST.receiptBusy or ST.payCardBusy or ST.payCashBusy or ST.payQrBusy then return end
 	if F.isWorldHudVisible() then
 		ST.receiptScrRef = nil
 		ST.receiptSeenAt = 0
