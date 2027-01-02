@@ -1,8 +1,8 @@
 --==========================================================
---  boskos_hub.lua (v5.0 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v5.1 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + BK_GuiDump 2.txt + BK_GuiDump 3.txt + BK_GuiDumpV2.txt + SS GUI):
---    + FIX PAYCASH ('UANG KURANG' / 'MENERIMA UANG') & AUTO TP TEMPAT LIMBAH (Dump) v5.0:
+--    + FIX PAYCASH ('UANG KURANG' / 'MENERIMA UANG') & AUTO TP TEMPAT LIMBAH (Dump) v5.1:
 --        1) Fix PayCash: jika terdeteksi `uang_uv_palsu` / `FOTOKOPI` / `ST.payScamDetected` atau uang kurang -> langsung klik 'Uang kurang' via `F.vimSafeClickBtn` (ZERO 0-arg `c:Fire()`, retry 4x sampai layar tutup!); jika 0 FOTOKOPI & uang cukup -> langsung klik 'Menerima Uang'!
 --        2) Auto Sapu Sampah + TP Plot & Tempat Limbah (`Shared.KostLayout.Dump = (24,0,-4)`): otomatis TP ke Tempat Limbah saat membawa sampah (`Errands.Carry.Kind == "Trash"`) / bak penuh (`Errands.Dump`) + TP ke Bin Kamar penuh (`Errands.Bins`) + tombol 'Tempat Limbah' di KOSTLAYOUT RESMI!
 --    + ANTI SALAH TP PLOT + 8/8 REPAIR VISUAL SOLVER + KTP 7/7 FULL AUTO (FOTO/CERITA/TERIMA/TOLAK/POPUP) + TAB OTOMASI 9 TOGGLE RAPI
@@ -1151,7 +1151,7 @@ function F.getRoomStandPos(roomId)
 	end
 
 	-- Prioritas 3: Rumus resmi Shared.KostLayout.offset(lotId) + koridor lantai (fallback saat model di luar streaming radius)
-	if snap and snap.origin then
+	if origin then
 		local pf = (ST.cfgLayout and tonumber(ST.cfgLayout.PerFloor)) or 8
 		local floorIdx = math.clamp(math.floor((locId - 1) / pf) + 1, 1, 3)
 		local fyTbl = (ST.cfgLayout and type(ST.cfgLayout.FloorY) == "table") and ST.cfgLayout.FloorY or FALLBACK_LAYOUT.FloorY
@@ -1160,7 +1160,7 @@ function F.getRoomStandPos(roomId)
 		local lx = (idx <= 4) and -20.5 or 20.5
 		local lz = (idx <= 4) and (44 + (idx - 1) * 14) or (38 + (idx - 5) * 14)
 		local off = F.getLotOffset(lotId)
-		return (snap.origin * CFrame.new(off)):PointToWorldSpace(Vector3.new(lx, y + 0.5, lz))
+		return (origin * CFrame.new(off)):PointToWorldSpace(Vector3.new(lx, y + 0.5, lz))
 	end
 	return nil
 end
@@ -1437,6 +1437,44 @@ function F.tpAndCollectRoom(rid, queueLabel)
 		end
 		ST.tpActionUntil = 0
 		F.pushLog(("TP Kamar %s selesai (prompt Tagih belum muncul / sudah ditagih staf)."):format(lbl))
+	end)
+	return true
+end
+
+function F.tpAndRepairRoom(rid)
+	rid = tonumber(rid)
+	if not rid then return false end
+	if F.isManualModalOpen() or F.getOpenRepairScreen() then return false end
+	local lbl = F.roomLabel(rid)
+	local okTp = F.teleportMyRoom(rid)
+	if not okTp then
+		return F.repairSingleRoom(rid)
+	end
+	ST.tpActionUntil = os.clock() + 2.0
+	task.spawn(function()
+		local delays = { 0.28, 0.36, 0.42, 0.48 }
+		for _, w in ipairs(delays) do
+			task.wait(w)
+			if not ST.alive or F.isManualModalOpen() or F.getOpenRepairScreen() then
+				ST.tpActionUntil = 0
+				return
+			end
+			local pr = F.findPromptForRoom(rid, { "perbaiki", "repair", "fix" }, 22)
+				or F.findPromptForRoom(rid, nil, 15)
+			if pr then
+				if pcall(fireproximityprompt, pr) then
+					ST.promptFired += 1
+					ST.tpActionUntil = 0
+					F.pushLog(("Auto TP Repair Kamar %s -> Prompt 'Perbaiki' diklik!"):format(lbl))
+					return
+				end
+			end
+		end
+		ST.tpActionUntil = 0
+		if ST.alive and not F.getOpenRepairScreen() and not F.isManualModalOpen() then
+			F.pushLog(("Auto TP Repair Kamar %s -> prompt tidak muncul, fallback remote RepairStart..."):format(lbl))
+			F.repairSingleRoom(rid)
+		end
 	end)
 	return true
 end
@@ -2756,7 +2794,7 @@ function F.stepPayCardGui(now)
 	end)
 end
 
--- PURE-GUI AUTO UANG TUNAI v5.0: Deteksi FOTOKOPI / uang_uv_palsu -> langsung klik 'Uang kurang'; 0 FOTOKOPI & cukup -> langsung klik 'Menerima Uang' (ZERO 0-arg c:Fire()!)
+-- PURE-GUI AUTO UANG TUNAI v5.1: Deteksi FOTOKOPI / uang_uv_palsu -> langsung klik 'Uang kurang'; 0 FOTOKOPI & cukup -> langsung klik 'Menerima Uang' (ZERO 0-arg c:Fire()!)
 function F.inspectPayCashUi(ps)
 	local imgCfg = ST.cfgImages or {}
 	local id100 = tostring(imgCfg.uang_100rb or 133837601920552)
@@ -3165,78 +3203,82 @@ function F.tapGuiObj(obj, rs, forceVim)
 	return fired
 end
 
--- 100% Ground-Truth BK_GuiDumpV2.txt (Pipa) + IMG_0972.PNG (Usir Kecoa):
--- Pipa = fast board:GetChildren(); Usir Kecoa = board:GetDescendants() (cap 320) + fallback warna coklat kecoa + live center tap!
+-- 100% Ground-Truth v5.1 (Perbaiki Pipa + Usir Kecoa):
+-- Scan board:GetDescendants() (skip background besar & tombol NANTI) + fallback warna semburan air/kecoa + WAJIB forceVim native touch multi-pass!
 function F.solveRepairPipaOrKecoa(rs, board, isPipa)
 	local function isNantiBtn(b)
 		local up = F.getButtonAllTextUp(b)
 		return up == "NANTI" or up == "LATER" or string.find(up, "TUTUP", 1, true) or string.find(up, "BATAL", 1, true)
 	end
-	local targets = {}
-	if isPipa then
-		local okC, kids = pcall(board.GetChildren, board)
-		if okC and type(kids) == "table" then
-			for _, ch in ipairs(kids) do
-				if ch:IsA("GuiButton") and ch.Visible and not isNantiBtn(ch) then
-					table.insert(targets, ch)
-				elseif ch:IsA("GuiObject") and ch.Visible then
-					local btn = ch:FindFirstChildOfClass("GuiButton")
-					if btn and btn.Visible and not isNantiBtn(btn) then table.insert(targets, btn) end
+	local bs = board.AbsoluteSize
+	local function scanTargets()
+		local list, seenBtn, pts = {}, {}, {}
+		local okD, desc = pcall(board.GetDescendants, board)
+		if not (okD and type(desc) == "table") then return list end
+		for i = 1, math.min(#desc, 350) do
+			local o = desc[i]
+			if o:IsA("GuiButton") and F.isDeepVisible(o, rs) and not isNantiBtn(o) and not seenBtn[o] then
+				local as = o.AbsoluteSize
+				local isHugeBg = bs.X > 60 and bs.Y > 60 and as.X >= bs.X * 0.72 and as.Y >= bs.Y * 0.72
+				if as.X >= 14 and as.Y >= 14 and not isHugeBg then
+					seenBtn[o] = true
+					table.insert(list, o)
 				end
 			end
 		end
-	else
-		local okD, desc = pcall(board.GetDescendants, board)
-		if okD and type(desc) == "table" then
-			local seenBtn = {}
-			for i = 1, math.min(#desc, 320) do
+		if #list == 0 then
+			for i = 1, math.min(#desc, 350) do
 				local o = desc[i]
-				if o:IsA("GuiButton") and F.isDeepVisible(o, rs) and not isNantiBtn(o) and not seenBtn[o] then
-					seenBtn[o] = true
-					table.insert(targets, o)
-				end
-			end
-			if #targets == 0 then
-				local pts = {}
-				for i = 1, math.min(#desc, 320) do
-					local o = desc[i]
-					if o:IsA("GuiObject") and F.isDeepVisible(o, rs) and o.BackgroundTransparency < 0.4 then
-						local as, ap, c = o.AbsoluteSize, o.AbsolutePosition, o.BackgroundColor3
-						if as.X >= 18 and as.X <= 115 and as.Y >= 18 and as.Y <= 115
-							and c.R >= 0.35 and c.R <= 0.72 and c.G >= 0.14 and c.G <= 0.44 and c.B <= 0.30 and c.R > c.G + 0.08 then
-							local cx, cy = ap.X + as.X * 0.5, ap.Y + as.Y * 0.5
-							local dup = false
-							for _, pt in ipairs(pts) do
-								if math.abs(pt.x - cx) < 28 and math.abs(pt.y - cy) < 28 then dup = true; break end
-							end
-							if not dup then
-								table.insert(pts, { x = cx, y = cy })
-								table.insert(targets, o)
-							end
+				if o:IsA("GuiObject") and F.isDeepVisible(o, rs) and o.BackgroundTransparency < 0.45 then
+					local as, ap, c = o.AbsoluteSize, o.AbsolutePosition, o.BackgroundColor3
+					local matchColor = false
+					if isPipa then
+						-- Semburan air biru/cyan atau titik bocor merah/oranye di pipa
+						local isWater = c.B >= 0.55 and c.B > c.R + 0.12 and as.X >= 14 and as.X <= 160 and as.Y >= 14 and as.Y <= 160
+						local isLeakRing = c.R >= 0.65 and c.G <= 0.45 and c.B <= 0.45 and as.X >= 16 and as.X <= 120 and as.Y >= 16 and as.Y <= 120
+						matchColor = isWater or isLeakRing
+					else
+						matchColor = as.X >= 18 and as.X <= 115 and as.Y >= 18 and as.Y <= 115
+							and c.R >= 0.35 and c.R <= 0.72 and c.G >= 0.14 and c.G <= 0.44 and c.B <= 0.30 and c.R > c.G + 0.08
+					end
+					if matchColor then
+						local cx, cy = ap.X + as.X * 0.5, ap.Y + as.Y * 0.5
+						local dup = false
+						for _, pt in ipairs(pts) do
+							if math.abs(pt.x - cx) < 24 and math.abs(pt.y - cy) < 24 then dup = true; break end
+						end
+						if not dup then
+							table.insert(pts, { x = cx, y = cy })
+							table.insert(list, o)
 						end
 					end
 				end
 			end
 		end
+		return list
 	end
-	if #targets > 0 then
-		ST.repairBannerMsg = ("Visual Auto-Klik %d %s aktif..."):format(#targets, isPipa and "semburan pipa" or "kecoa")
-		local passes = isPipa and 1 or 2
-		for _ = 1, passes do
-			for i = 1, #targets do
-				if not (ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not ST.nantiClosing) then return end
-				local tObj = targets[i]
-				if tObj and tObj.Parent and F.isDeepVisible(tObj, rs) then
-					F.tapGuiObj(tObj, rs, not isPipa)
-					task.wait(0.065)
-					if not isPipa and tObj.Parent and F.isDeepVisible(tObj, rs) and S.VIM then
-						local kx, ky = F.guiCenterScreen(tObj, 0.5, 0.5)
-						F.vimSafeTap(kx, ky, 0.03)
-						task.wait(0.04)
-					end
+
+	local passes = isPipa and 3 or 2
+	for pass = 1, passes do
+		if not (ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not ST.nantiClosing) then return end
+		local targets = scanTargets()
+		if #targets == 0 then break end
+		ST.repairBannerMsg = ("Visual Auto-Klik %d %s (pass %d)..."):format(#targets, isPipa and "semburan pipa" or "kecoa", pass)
+		for i = 1, #targets do
+			if not (ST.alive and isGuiNodeVisible(rs) and ST.repairDoneOnSrv ~= rs and not ST.nantiClosing) then return end
+			local tObj = targets[i]
+			if tObj and tObj.Parent and F.isDeepVisible(tObj, rs) then
+				-- Pure Native Mobile Touch (anti 0-arg c:Fire() lockup pada TextButton JuraganKost!)
+				if S.VIM then
+					local kx, ky = F.guiCenterScreen(tObj, 0.5, 0.5)
+					F.vimSafeTap(kx, ky, 0.035)
+				else
+					F.tapGuiObj(tObj, rs, true)
 				end
+				task.wait(0.075)
 			end
 		end
+		task.wait(0.08)
 	end
 end
 
@@ -3503,12 +3545,12 @@ function F.solveRepairBukaKunci(rs, board)
 
 	local function resolvePinClickTarget(pinObj)
 		if pinObj:IsA("GuiButton") then return pinObj end
-		local childBtn = pinObj:FindFirstChildOfClass("GuiButton")
+		local childBtn = pinObj:FindFirstChildWhichIsA("GuiButton")
 		if childBtn and childBtn.Visible then return childBtn end
 		local par = pinObj.Parent
 		if par then
 			if par:IsA("GuiButton") then return par end
-			local parBtn = par:FindFirstChildOfClass("GuiButton")
+			local parBtn = par:FindFirstChildWhichIsA("GuiButton")
 			if parBtn and parBtn.Visible then return parBtn end
 		end
 		return pinObj
@@ -3819,8 +3861,8 @@ function F.stepRemoteAutomations(now)
 				end
 			end
 
-			-- 3. Auto Perbaiki Kerusakan (skip bila PayScreen/CheckScreen buka atau async TP Tagih/Calon aktif; maks 1 kamar per tick!)
-			if C.autoRepair and not F.isManualModalOpen() and os.clock() >= (ST.tpActionUntil or 0) and type(st.Rooms) == "table" then
+			-- 3. Auto Perbaiki Kerusakan: bila Auto TP Aksi ON -> TP pintu + picu prompt 'Perbaiki' (4x retry) -> fallback remote!
+			if (C.autoRepair or C.autoMinigameRepair) and not F.isManualModalOpen() and not F.getOpenRepairScreen() and os.clock() >= (ST.tpActionUntil or 0) and type(st.Rooms) == "table" then
 				local brokenIds = {}
 				local tNow = os.clock()
 				for rId, rm in pairs(st.Rooms) do
@@ -3833,7 +3875,13 @@ function F.stepRemoteAutomations(now)
 				end
 				table.sort(brokenIds)
 				if #brokenIds > 0 then
-					F.repairSingleRoom(brokenIds[1])
+					local pickRid = brokenIds[1]
+					if C.autoTpAction and HAS_FIREPROMPT and F.tpAndRepairRoom then
+						ST.repairCooldown[pickRid] = tNow + 12
+						F.tpAndRepairRoom(pickRid)
+					else
+						F.repairSingleRoom(pickRid)
+					end
 					return
 				end
 			end
@@ -3936,8 +3984,8 @@ function F.stepAutomation(now)
 		end
 	end
 	-- Auto-klik prompt "Perbaiki" bila karakter berdiri tepat di depan pintu kamar rusak (anti-race saat rpcBusy!)
-	if (C.autoRepair or C.autoMinigameRepair) and HAS_FIREPROMPT and not ST.rpcBusy and not F.getOpenRepairScreen() and not F.isManualModalOpen() and (now - ST.lastPerbaikiFire) >= 3.2 then
-		local repPrompt = F.findPromptForRoom(nil, { "perbaiki" }, 10)
+	if (C.autoRepair or C.autoMinigameRepair) and HAS_FIREPROMPT and not ST.rpcBusy and not F.getOpenRepairScreen() and not F.isManualModalOpen() and (now - ST.lastPerbaikiFire) >= 2.2 then
+		local repPrompt = F.findPromptForRoom(nil, { "perbaiki", "repair", "fix" }, 16)
 		if repPrompt then
 			ST.lastPerbaikiFire = now
 			if pcall(fireproximityprompt, repPrompt) then
@@ -4532,7 +4580,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v5.0 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v5.1 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -5063,7 +5111,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v5.0", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v5.1", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -5245,7 +5293,7 @@ end
 
 ------------------- V5.0 PRO+ ENGINE & UI EXTENSION (22 FITUR LENGKAP) -------------------
 do
-	-- Default v5.0 config keys (tersimpan otomatis di config)
+	-- Default v5.1 config keys (tersimpan otomatis di config)
 	local v5Defaults = {
 		autoRemoteCollect = false,
 		autoRemind        = false,
@@ -6003,7 +6051,7 @@ do
 		if tpPos then v5AddMarker(folder, tpPos, "MALING!", Color3.fromRGB(255, 55, 55)) end
 	end
 
-	-- 9. Master v5.0 Heartbeat Step
+	-- 9. Master v5.1 Heartbeat Step
 	function F.stepV5Pro(now)
 		if (now - V5.lastVisual) >= 0.25 then
 			V5.lastVisual = now
@@ -6108,7 +6156,7 @@ do
 		New("TextLabel", {
 			Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
 			Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
-			TextColor3 = T.Lime, Text = "PRO+ v5.0 — HEADLESS FARM, ERRAND, UPGRADE & MANAGER", Parent = hdr,
+			TextColor3 = T.Lime, Text = "PRO+ v5.1 — HEADLESS FARM, ERRAND, UPGRADE & MANAGER", Parent = hdr,
 		})
 		UI.v5ReportLbl = New("TextLabel", {
 			Position = UDim2.fromOffset(10, 19), Size = UDim2.new(1, -20, 0, 22), BackgroundTransparency = 1,
@@ -6289,8 +6337,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v5.0 aktif — Fix PayCash (FOTOKOPI->Uang kurang / Bersih->Menerima Uang via VIM anti-lockup) + Auto TP Tempat Limbah (Dump)!")
-F.notify("AXAHUB — Simulator Bos Kos v5.0", "Aktif! Auto PayCash (Uang kurang / Menerima Uang) + Auto TP Tempat Limbah.", 4)
+F.pushLog("BosKos Hub v5.1 aktif — Fix PayCash (FOTOKOPI->Uang kurang / Bersih->Menerima Uang via VIM anti-lockup) + Auto TP Tempat Limbah (Dump)!")
+F.notify("AXAHUB — Simulator Bos Kos v5.1", "Aktif! Auto PayCash (Uang kurang / Menerima Uang) + Auto TP Tempat Limbah.", 4)
 
 do
 	local lastRefresh = 0
