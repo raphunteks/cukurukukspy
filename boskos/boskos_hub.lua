@@ -1,8 +1,8 @@
 --==========================================================
---  boskos_hub.lua (v5.1 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
+--  boskos_hub.lua (v5.2 — AXAHUB STANDALONE: SIMULATOR BOS KOS)
 --  PlaceId Target: 80903798759215 (Simulator Bos Kos / Juragan Kost Simulator, Ver 76)
 --  100% Berbasis Dump Nyata (27 Modul Shared + BK_GuiDump.txt + BK_GuiDump 2.txt + BK_GuiDump 3.txt + BK_GuiDumpV2.txt + SS GUI):
---    + FIX PAYCASH ('UANG KURANG' / 'MENERIMA UANG') & AUTO TP TEMPAT LIMBAH (Dump) v5.1:
+--    + FIX PAYCASH ('UANG KURANG' / 'MENERIMA UANG') & AUTO TP TEMPAT LIMBAH (Dump) v5.2:
 --        1) Fix PayCash: jika terdeteksi `uang_uv_palsu` / `FOTOKOPI` / `ST.payScamDetected` atau uang kurang -> langsung klik 'Uang kurang' via `F.vimSafeClickBtn` (ZERO 0-arg `c:Fire()`, retry 4x sampai layar tutup!); jika 0 FOTOKOPI & uang cukup -> langsung klik 'Menerima Uang'!
 --        2) Auto Sapu Sampah + TP Plot & Tempat Limbah (`Shared.KostLayout.Dump = (24,0,-4)`): otomatis TP ke Tempat Limbah saat membawa sampah (`Errands.Carry.Kind == "Trash"`) / bak penuh (`Errands.Dump`) + TP ke Bin Kamar penuh (`Errands.Bins`) + tombol 'Tempat Limbah' di KOSTLAYOUT RESMI!
 --    + ANTI SALAH TP PLOT + 8/8 REPAIR VISUAL SOLVER + KTP 7/7 FULL AUTO (FOTO/CERITA/TERIMA/TOLAK/POPUP) + TAB OTOMASI 9 TOGGLE RAPI
@@ -2794,7 +2794,7 @@ function F.stepPayCardGui(now)
 	end)
 end
 
--- PURE-GUI AUTO UANG TUNAI v5.1: Deteksi FOTOKOPI / uang_uv_palsu -> langsung klik 'Uang kurang'; 0 FOTOKOPI & cukup -> langsung klik 'Menerima Uang' (ZERO 0-arg c:Fire()!)
+-- PURE-GUI AUTO UANG TUNAI v5.2: Deteksi FOTOKOPI / uang_uv_palsu -> langsung klik 'Uang kurang'; 0 FOTOKOPI & cukup -> langsung klik 'Menerima Uang' (ZERO 0-arg c:Fire()!)
 function F.inspectPayCashUi(ps)
 	local imgCfg = ST.cfgImages or {}
 	local id100 = tostring(imgCfg.uang_100rb or 133837601920552)
@@ -3203,7 +3203,7 @@ function F.tapGuiObj(obj, rs, forceVim)
 	return fired
 end
 
--- 100% Ground-Truth v5.1 (Perbaiki Pipa + Usir Kecoa):
+-- 100% Ground-Truth v5.2 (Perbaiki Pipa + Usir Kecoa):
 -- Scan board:GetDescendants() (skip background besar & tombol NANTI) + fallback warna semburan air/kecoa + WAJIB forceVim native touch multi-pass!
 function F.solveRepairPipaOrKecoa(rs, board, isPipa)
 	local function isNantiBtn(b)
@@ -4580,7 +4580,7 @@ function F.buildHomeTab(pHome)
 		Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, -20, 1, -29),
 		BackgroundColor3 = T.CodeBg, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextColor3 = T.CodeText, Text = "BosKos Hub v5.1 siap.", Parent = logCard,
+		TextColor3 = T.CodeText, Text = "BosKos Hub v5.2 siap.", Parent = logCard,
 	}, {
 		New("UICorner", { CornerRadius = UDim.new(0, 7) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
@@ -5111,7 +5111,7 @@ function F.buildUI()
 	New("TextLabel", {
 		Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(300, 17), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v5.1", Parent = header,
+		TextColor3 = T.Text, Text = "AXAHUB — SIMULATOR BOS KOS v5.2", Parent = header,
 	})
 	UI.subLbl = New("TextLabel", {
 		Position = UDim2.fromOffset(12, 22), Size = UDim2.fromOffset(380, 13), BackgroundTransparency = 1,
@@ -5293,7 +5293,7 @@ end
 
 ------------------- V5.0 PRO+ ENGINE & UI EXTENSION (22 FITUR LENGKAP) -------------------
 do
-	-- Default v5.1 config keys (tersimpan otomatis di config)
+	-- Default v5.2 config keys (tersimpan otomatis di config)
 	local v5Defaults = {
 		autoRemoteCollect = false,
 		autoRemind        = false,
@@ -6051,7 +6051,7 @@ do
 		if tpPos then v5AddMarker(folder, tpPos, "MALING!", Color3.fromRGB(255, 55, 55)) end
 	end
 
-	-- 9. Master v5.1 Heartbeat Step
+	-- 9. Master v5.2 Heartbeat Step
 	function F.stepV5Pro(now)
 		if (now - V5.lastVisual) >= 0.25 then
 			V5.lastVisual = now
@@ -6147,8 +6147,8 @@ do
 	end
 
 	-- 11. Hook UI Builders (OTOMASI + TELEPORT) & Destroy cleanly
-	local origBuildAuto = F.buildAutomationTab
-	F.buildAutomationTab = function(pAuto)
+	local origBuildAuto = F.buildAutoTab
+	F.buildAutoTab = function(pAuto)
 		if origBuildAuto then origBuildAuto(pAuto) end
 		local T = F.getTheme and F.getTheme() or THEMES[C.uiTheme] or THEMES.light
 
@@ -6156,7 +6156,7 @@ do
 		New("TextLabel", {
 			Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
 			Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
-			TextColor3 = T.Lime, Text = "PRO+ v5.1 — HEADLESS FARM, ERRAND, UPGRADE & MANAGER", Parent = hdr,
+			TextColor3 = T.Lime, Text = "PRO+ v5.2 — HEADLESS FARM, ERRAND, UPGRADE & MANAGER", Parent = hdr,
 		})
 		UI.v5ReportLbl = New("TextLabel", {
 			Position = UDim2.fromOffset(10, 19), Size = UDim2.new(1, -20, 0, 22), BackgroundTransparency = 1,
@@ -6337,8 +6337,8 @@ if not okUi then
 end
 
 pcall(F.refreshDashboard)
-F.pushLog("BosKos Hub v5.1 aktif — Fix PayCash (FOTOKOPI->Uang kurang / Bersih->Menerima Uang via VIM anti-lockup) + Auto TP Tempat Limbah (Dump)!")
-F.notify("AXAHUB — Simulator Bos Kos v5.1", "Aktif! Auto PayCash (Uang kurang / Menerima Uang) + Auto TP Tempat Limbah.", 4)
+F.pushLog("BosKos Hub v5.2 aktif — Fix PayCash (FOTOKOPI->Uang kurang / Bersih->Menerima Uang via VIM anti-lockup) + Auto TP Tempat Limbah (Dump)!")
+F.notify("AXAHUB — Simulator Bos Kos v5.2", "Aktif! Auto PayCash (Uang kurang / Menerima Uang) + Auto TP Tempat Limbah.", 4)
 
 do
 	local lastRefresh = 0
