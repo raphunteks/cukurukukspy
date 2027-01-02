@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { formatBytes } from "@/lib/format";
 
-export type ObfPreset = "luau_lite" | "roblox_vm" | "medium" | "minify";
+export type ObfPreset = "vm_3blob_32" | "luau_lite" | "roblox_vm" | "medium" | "minify";
 
 interface PresetMeta {
   id: ObfPreset;
@@ -26,9 +26,15 @@ interface PresetMeta {
 
 const PRESETS: PresetMeta[] = [
   {
+    id: "vm_3blob_32",
+    name: "VM 3-Blob Base64 + 32-Bit",
+    badge: "REKOMENDASI",
+    desc: "Prometheus Register VM + bytecode terenkripsi di 3 blob Base64 alfabet acak + interpreter 32-bit bit32 & checksum anti-tamper.",
+  },
+  {
     id: "luau_lite",
     name: "Luau Safe Lite (VM)",
-    badge: "REKOMENDASI",
+    badge: "RINGAN",
     desc: "Register VM + Random Seed + EncryptStrings + Shuffled ConstantArray (ringan & cepat di Delta/Mobile, 0 bloat).",
   },
   {
@@ -74,7 +80,7 @@ export default function ObfuscatorPanel({
 }: Props) {
   const [code, setCode] = useState(initialCode);
   const [filename, setFilename] = useState(initialFilename);
-  const [preset, setPreset] = useState<ObfPreset>("luau_lite");
+  const [preset, setPreset] = useState<ObfPreset>("vm_3blob_32");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ObfResult | null>(null);

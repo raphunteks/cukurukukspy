@@ -9,8 +9,8 @@ const MAX_BYTES = 3_500_000; // Safe margin below Vercel 4.5 MB body limit
 const ObfuscateSchema = z.object({
   code: z.string().min(1, "Script Lua/Luau tidak boleh kosong"),
   preset: z
-    .enum(["luau_lite", "roblox_vm", "medium", "minify"])
-    .default("luau_lite"),
+    .enum(["vm_3blob_32", "luau_lite", "roblox_vm", "medium", "minify"])
+    .default("vm_3blob_32"),
   filename: z.string().max(120).optional(),
 });
 
